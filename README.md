@@ -2,6 +2,10 @@
 
 Islu is a Dynamic Island for Linux desktops running Hyprland. It puts the clock, weather, media controls, a focus timer, to-dos, and notifications in one small pill. Hover to open it and scroll to switch tabs. In fullscreen, hover at the top edge.
 
+## Demo
+
+https://github.com/user-attachments/assets/29779035-d9c0-45bd-99eb-a67258312a19
+
 ## Install
 
 **Arch Linux**
