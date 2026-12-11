@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""Report minute boundaries, including after wake."""
+import errno
+import os
+import time
+
+
+def watch():
+    if not hasattr(os, "timerfd_create"):
+        return
+
+    timer = os.timerfd_create(time.CLOCK_REALTIME)
+    flags = os.TFD_TIMER_ABSTIME | os.TFD_TIMER_CANCEL_ON_SET
+    try:
+        while True:
+            minute = int(time.time() // 60)
+            print("tick", flush=True)
+            try:
+                os.timerfd_settime(timer, flags=flags, initial=(minute + 1) * 60)
+                if int(time.time() // 60) == minute:
+                    os.read(timer, 8)
+            except OSError as error:
+                if error.errno != errno.ECANCELED:
+                    raise
+    finally:
+        os.close(timer)
+
+
+if __name__ == "__main__":
+    watch()

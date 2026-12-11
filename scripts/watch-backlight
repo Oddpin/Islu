@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+import json
+from pathlib import Path
+import time
+
+
+def watch(directory):
+    previous = {}
+    while True:
+        current = {}
+        try:
+            for device in directory.iterdir():
+                try:
+                    level = int((device / "brightness").read_text())
+                    maximum = int((device / "max_brightness").read_text())
+                    if maximum <= 0:
+                        continue
+                except (OSError, ValueError):
+                    continue
+                percent = max(0, min(100, round(100 * level / maximum)))
+                current[device.name] = percent
+                if device.name in previous and percent != previous[device.name]:
+                    print(json.dumps(percent), flush=True)
+        except OSError:
+            pass
+        previous = current
+        time.sleep(0.35 if current else 3)
+
+
+if __name__ == "__main__":
+    watch(Path("/sys/class/backlight"))

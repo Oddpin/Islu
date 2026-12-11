@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""Sync browser media volume with Islu."""
+import base64
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import selectors
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+from urllib.parse import urlsplit
+import zipfile
+
+HOST_NAME = "local.islu.video_volume"
+EXTENSION_DIR = Path(__file__).resolve().parent / "brave"
+STORE_FILE = EXTENSION_DIR.parent / "stores.json"
+HEADER = struct.Struct("=I")
+CHROMIUM_CONFIGS = {
+    "brave": "BraveSoftware/Brave-Browser",
+    "chrome": "google-chrome",
+    "chromium": "chromium",
+    "edge": "microsoft-edge",
+    "vivaldi": "vivaldi",
+    "opera": "opera",
+}
+BROWSERS = {
+    "brave": ("Brave", ("brave", "brave-browser", "brave-bin")),
+    "chrome": ("Chrome", ("google-chrome-stable", "google-chrome", "chrome")),
+    "chromium": ("Chromium", ("chromium", "chromium-browser")),
+    "firefox": ("Firefox", ("firefox", "firefox-esr")),
+}
+
+
+def runtime_directory(pid):
+    directory = Path(os.environ["XDG_RUNTIME_DIR"]) / "islu-browser" / str(int(pid))
+    directory.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return directory
+
+
+def store_listings():
+    settings = json.loads(STORE_FILE.read_text())
+    chromium = urlsplit(settings.get("chromium", ""))
+    firefox = urlsplit(settings.get("firefox", ""))
+    chrome_match = re.fullmatch(r"/detail/(?:[a-z0-9-]+/)?([a-p]{32})/?", chromium.path)
+    firefox_match = re.fullmatch(r"/(?:[a-zA-Z-]+/)?firefox/addon/[a-z0-9._-]+/?", firefox.path)
+    chrome_url = chromium.geturl() if chromium.scheme == "https" and (
+        chromium.netloc == "chromewebstore.google.com" and chrome_match
+    ) else ""
+    firefox_url = firefox.geturl() if firefox.scheme == "https" and (
+        firefox.netloc == "addons.mozilla.org" and firefox_match
+    ) else ""
+    return chrome_url, firefox_url, chrome_match[1] if chrome_url else ""
+
+
+def install(browsers, store_id=""):
+    extension = json.loads((EXTENSION_DIR / "manifest.json").read_text())
+    digest = hashlib.sha256(base64.b64decode(extension["key"])).hexdigest()[:32]
+    extension_id = digest.translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
+    config = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config"))
+    if any(browser not in CHROMIUM_CONFIGS and browser != "firefox" for browser in browsers):
+        raise SystemExit("Choose one or more of brave, chrome, chromium, edge, vivaldi, opera, firefox.")
+    for browser in browsers:
+        manifest = {
+            "name": HOST_NAME,
+            "description": "Islu video volume",
+            "path": str(Path(__file__).resolve()),
+            "type": "stdio",
+        }
+        if browser == "firefox":
+            directory = Path.home() / ".mozilla" / "native-messaging-hosts"
+            manifest["allowed_extensions"] = [extension["browser_specific_settings"]["gecko"]["id"]]
+        else:
+            directory = config / CHROMIUM_CONFIGS[browser] / "NativeMessagingHosts"
+            ids = dict.fromkeys((extension_id, store_id) if store_id else (extension_id,))
+            manifest["allowed_origins"] = [f"chrome-extension://{item_id}/" for item_id in ids]
+
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{HOST_NAME}.json"
+        path.write_text(json.dumps(manifest, indent=2) + "\n")
+
+
+def browser_executable(commands):
+    for command in commands:
+        executable = shutil.which(command) or shutil.which(str(Path.home() / ".local" / "bin" / command))
+        if executable:
+            return executable
+    return None
+
+
+def browser_options():
+    chrome_url, firefox_url, _ = store_listings()
+    return [
+        {"id": browser, "name": name, "ready": bool(firefox_url if browser == "firefox" else chrome_url)}
+        for browser, (name, commands) in BROWSERS.items() if browser_executable(commands)
+    ]
+
+
+def connect(browser):
+    if browser not in BROWSERS:
+        raise SystemExit("Unknown browser.")
+    name, commands = BROWSERS[browser]
+    executable = browser_executable(commands)
+    if not executable:
+        raise SystemExit(f"{name} is unavailable.")
+    chrome_url, firefox_url, store_id = store_listings()
+    url = firefox_url if browser == "firefox" else chrome_url
+    if not url:
+        raise SystemExit(f"The browser add-on is awaiting publication for {name}.")
+    install([browser], store_id)
+    subprocess.Popen([executable, "--new-tab", url], stdin=subprocess.DEVNULL,
+                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+
+
+def package(destination):
+    destination.mkdir(parents=True, exist_ok=True)
+    for family in ("chromium", "firefox"):
+        manifest = json.loads((EXTENSION_DIR / "manifest.json").read_text())
+        manifest.pop("key", None)
+        if family == "chromium":
+            manifest.pop("browser_specific_settings", None)
+            manifest["background"].pop("scripts", None)
+        else:
+            manifest["background"].pop("service_worker", None)
+        filename = destination / f"islu-video-volume-{family}-{manifest['version']}.zip"
+        with zipfile.ZipFile(filename, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("manifest.json", json.dumps(manifest, indent=2) + "\n")
+            for script in ("background.js", "media.js", "youtube.js"):
+                archive.write(EXTENSION_DIR / script, script)
+        print(filename)
+
+
+def read_browser():
+    source = sys.stdin.buffer.raw
+    header = read_exact(source, HEADER.size)
+    if len(header) != HEADER.size:
+        return None
+    (size,) = HEADER.unpack(header)
+    if size > 1024 * 1024:
+        return None
+    return json.loads(read_exact(source, size))
+
+
+def read_exact(source, size):
+    data = bytearray()
+    while len(data) < size:
+        chunk = source.read(size - len(data))
+        if not chunk:
+            break
+        data.extend(chunk)
+    return data
+
+
+def write_browser(message):
+    data = json.dumps(message).encode()
+    sys.stdout.buffer.write(HEADER.pack(len(data)) + data)
+    sys.stdout.buffer.flush()
+
+
+def serve(directory):
+    state_path = directory / "volume.json"
+    temporary = directory / "volume.tmp"
+    socket_path = directory / "command.sock"
+    with (directory / "host.lock").open("w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return
+        state_path.unlink(missing_ok=True)
+        socket_path.unlink(missing_ok=True)
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as commands, selectors.DefaultSelector() as ready:
+                commands.bind(str(socket_path))
+                ready.register(sys.stdin.buffer, selectors.EVENT_READ, data="browser")
+                ready.register(commands, selectors.EVENT_READ, data="islu")
+                tokens = set()
+                while True:
+                    for event, _ in ready.select():
+                        if event.data == "browser":
+                            state = read_browser()
+                            if state is None:
+                                return
+                            items = [item for item in state.get("items", [])
+                                     if isinstance(item.get("token"), str)
+                                     and type(item.get("volume")) is int and 0 <= item["volume"] <= 100]
+                            tokens = {item["token"] for item in items}
+                            if items:
+                                temporary.write_text(json.dumps({"items": items, "preferred": state.get("preferred")}))
+                                temporary.replace(state_path)
+                            else:
+                                state_path.unlink(missing_ok=True)
+                        else:
+                            try:
+                                command = json.loads(commands.recv(4096))
+                                level = command.get("volume")
+                                token = command.get("token")
+                                if isinstance(token, str) and token in tokens:
+                                    if command.get("kind") == "toggle-playback":
+                                        write_browser({"kind": "toggle-playback", "token": token})
+                                    elif type(level) is int and 0 <= level <= 100:
+                                        write_browser({"kind": "set-volume", "token": token, "volume": level})
+                            except (UnicodeError, ValueError, AttributeError):
+                                continue
+        finally:
+            state_path.unlink(missing_ok=True)
+            temporary.unlink(missing_ok=True)
+            socket_path.unlink(missing_ok=True)
+
+
+if __name__ == "__main__":
+    os.umask(0o077)
+    if sys.argv[1:2] == ["install"]:
+        install(sys.argv[2:] or ["brave"], store_listings()[2])
+        print(f"Browser extension folder: {EXTENSION_DIR}")
+    elif sys.argv[1:] == ["browser-options"]:
+        print(json.dumps(browser_options()))
+    elif len(sys.argv) == 3 and sys.argv[1] == "connect":
+        connect(sys.argv[2])
+    elif len(sys.argv) == 3 and sys.argv[1] == "package":
+        package(Path(sys.argv[2]))
+    elif len(sys.argv) > 1 and (len(sys.argv), sys.argv[1]) in ((5, "set"), (4, "toggle")):
+        try:
+            with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as connection:
+                command = {"token": sys.argv[3]}
+                if sys.argv[1] == "toggle":
+                    command["kind"] = "toggle-playback"
+                else:
+                    command["volume"] = int(sys.argv[4])
+                packet = json.dumps(command).encode()
+                connection.sendto(packet, str(runtime_directory(sys.argv[2]) / "command.sock"))
+        except OSError:
+            pass  # The browser may be gone.
+    else:
+        serve(runtime_directory(os.getppid()))

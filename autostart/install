@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+from tempfile import NamedTemporaryFile
+
+
+UNIT = "islu.service"
+PROJECT = Path(__file__).resolve().parents[1]
+MARKER = "# Managed by Islu's autostart installer.\n"
+
+
+def systemctl(*args, check=True, capture_output=False):
+    return subprocess.run(["systemctl", "--user", *args], check=check,
+                          capture_output=capture_output, text=True, timeout=8)
+
+
+def unit_text():
+    launcher = str(PROJECT / "run")
+    if not all(character.isprintable() for character in launcher):
+        raise ValueError("The Islu checkout path contains unsupported control characters.")
+    launcher = launcher.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    return (PROJECT / "autostart/islu.service.in").read_text().replace("@LAUNCHER@", launcher)
+
+
+def enable(unit):
+    content = unit_text()
+    if not unit.exists() or unit.read_text() != content:
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        with NamedTemporaryFile(mode="w", dir=unit.parent, delete=False) as temporary:
+            temporary_name = Path(temporary.name)
+            try:
+                temporary.write(content)
+                temporary.close()
+                temporary_name.replace(unit)
+            finally:
+                temporary_name.unlink(missing_ok=True)
+    systemctl("daemon-reload")
+    systemctl("enable", UNIT)
+
+
+def install(unit):
+    subprocess.run([str(PROJECT / "run"), "--version"], check=True)
+    enable(unit)
+    if systemctl("is-active", "--quiet", "graphical-session.target", check=False).returncode == 0:
+        if systemctl("is-failed", "--quiet", UNIT, check=False).returncode == 0:
+            systemctl("reset-failed", UNIT)
+        systemctl("start", UNIT)
+        if systemctl("is-active", "--quiet", UNIT, check=False).returncode == 0:
+            print("Islu is running and will start at desktop login.")
+            return
+    print("Islu autostart is enabled for the next Hyprland login.")
+
+
+def managed(unit):
+    return not unit.is_symlink() and (not unit.exists() or unit.read_text().startswith(MARKER))
+
+
+def status(unit):
+    if not managed(unit):
+        return {"available": False, "enabled": False,
+                "error": "Another Islu service is already configured."}
+    try:
+        environment = systemctl("show-environment", check=False, capture_output=True)
+        graphical = systemctl("is-active", "--quiet", "graphical-session.target", check=False)
+        names = {entry.partition("=")[0] for entry in environment.stdout.splitlines()}
+        available = environment.returncode == 0 and graphical.returncode == 0 and {
+            "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE"
+        } <= names
+        enabled = unit.is_file() and systemctl("is-enabled", UNIT, check=False,
+                                               capture_output=True).stdout.strip() == "enabled"
+    except FileNotFoundError:
+        available = enabled = False
+    return {"available": available, "enabled": enabled, "error": ""}
+
+
+def main():
+    args = sys.argv[1:]
+    if args not in ([], ["--uninstall"], ["--status"], ["--enable-only"], ["--disable-only"]):
+        raise ValueError("Usage: ./autostart/install [--uninstall | --status | --enable-only | --disable-only]")
+
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    unit = config / "systemd/user" / UNIT
+    if args == ["--status"]:
+        print(json.dumps(status(unit)))
+        return
+    if not managed(unit):
+        raise ValueError(f"An existing service is already configured at {unit}.")
+    if args == ["--enable-only"]:
+        if not status(unit)["available"]:
+            raise ValueError("This session does not support systemd desktop autostart.")
+        enable(unit)
+        print(json.dumps(status(unit)))
+    elif args == ["--disable-only"]:
+        if unit.exists():
+            systemctl("disable", UNIT)
+        print(json.dumps(status(unit)))
+    elif args == ["--uninstall"]:
+        if unit.exists():
+            systemctl("disable", "--now", UNIT)
+            unit.unlink()
+            systemctl("daemon-reload")
+        print("Islu autostart is disabled.")
+    else:
+        install(unit)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(f"Islu autostart: {error}")

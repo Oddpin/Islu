@@ -1,0 +1,16 @@
+#!/bin/sh
+set -eu
+
+case "${1-}" in
+    [hH][tT][tT][pP]://?*|[hH][tT][tT][pP][sS]://?*) ;;
+    *) exit 2 ;;
+esac
+
+if command -v brave >/dev/null; then
+    exec brave "$1"
+elif [ -x "$HOME/.local/bin/brave" ]; then
+    exec "$HOME/.local/bin/brave" "$1"
+elif command -v brave-browser >/dev/null; then
+    exec brave-browser "$1"
+fi
+exec xdg-open "$1"

@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+args = sys.argv[1:]
+if args not in ([], ["--uninstall"]):
+    sys.exit("Usage: ./notifications/install-dunst [--uninstall]")
+
+marker = "# Managed by Islu's Dunst installer.\n"
+config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+rule = config / "dunst/dunstrc.d/98-islu-notifications.conf"
+if rule.is_symlink() or (rule.exists() and not rule.read_text().startswith(marker)):
+    sys.exit(f"An existing rule is already configured at {rule}.")
+
+if args:
+    rule.unlink(missing_ok=True)
+else:
+    bridge = str(Path(__file__).resolve().with_name("forward"))
+    if any(char in bridge for char in '"\\$\x60\n\r'):
+        sys.exit("The checkout path contains characters unsupported by the Dunst installer.")
+    rule.parent.mkdir(parents=True, exist_ok=True)
+    rule.write_text(marker + f'[global]\nalways_run_script = true\n\n[islu_forward]\n'
+                    f'format = ""\nscript = {bridge}\n')
+subprocess.run(["dunstctl", "reload"], check=True)

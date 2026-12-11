@@ -1,0 +1,77 @@
+#!/bin/sh
+set -eu
+
+project_dir=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+export QS_CONFIG_PATH="$project_dir"
+# Watch for PipeWire before its socket exists.
+export QS_PIPEWIRE_IMMEDIATE_RECONNECT="${QS_PIPEWIRE_IMMEDIATE_RECONNECT:-1}"
+
+launch_quickshell() {
+    no_duplicate=false
+    islu_config=true
+    for argument do
+        case "$argument" in
+            -n|--no-duplicate) no_duplicate=true ;;
+            -p*|-c*|-m*|--path|--path=*|--config|--config=*|--manifest|--manifest=*) islu_config=false ;;
+        esac
+    done
+
+    runtime_dir=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+    if [ "$no_duplicate" = true ] && [ "$islu_config" = true ] && [ -d "$runtime_dir" ]; then
+        display=${WAYLAND_DISPLAY:-wayland-0}
+        case "$display" in /*) ;; *) display="$runtime_dir/$display" ;; esac
+        lock_name=$(printf '%s\n' "$project_dir" "$display" | sha256sum)
+        # Keep the startup lock out of child helpers.
+        exec 9>"$runtime_dir/islu-${lock_name%% *}.lock"
+        if flock --nonblock --conflict-exit-code 75 9; then
+            "$@" 9>&-
+            return "$?"
+        else
+            status=$?
+            if [ "$status" -ne 75 ]; then return "$status"; fi
+            printf '%s\n' 'An instance of this configuration is already running or starting.'
+            return 0
+        fi
+    fi
+
+    exec "$@"
+}
+
+system_quickshell=$(command -v quickshell || true)
+runtime="$project_dir/.runtime/usr"
+local_quickshell="$runtime/bin/quickshell"
+system_error=
+local_error=
+
+if [ -n "$system_quickshell" ]; then
+    if system_error=$("$system_quickshell" --private-check-compat 2>&1); then
+        launch_quickshell "$system_quickshell" "$@"
+        exit "$?"
+    fi
+fi
+
+if [ -x "$local_quickshell" ]; then
+    runtime_libraries="$runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+    runtime_modules="$runtime/lib/qt6/qml${QML_IMPORT_PATH:+:$QML_IMPORT_PATH}"
+    if local_error=$(LD_LIBRARY_PATH="$runtime_libraries" QML_IMPORT_PATH="$runtime_modules" \
+        "$local_quickshell" --private-check-compat 2>&1); then
+        export LD_LIBRARY_PATH="$runtime_libraries"
+        export QML_IMPORT_PATH="$runtime_modules"
+        launch_quickshell "$local_quickshell" "$@"
+        exit "$?"
+    fi
+fi
+
+if [ -z "$system_quickshell" ] && [ ! -x "$local_quickshell" ]; then
+    printf '%s\n' 'Quickshell is required. On Arch Linux, install the quickshell package.' >&2
+    exit 127
+fi
+
+printf '%s\n' 'No compatible Quickshell runtime. Install or rebuild Quickshell against the currently installed Qt.' >&2
+if [ -n "$system_error" ]; then
+    printf 'System Quickshell: %s\n' "$system_error" >&2
+fi
+if [ -n "$local_error" ]; then
+    printf 'Local Quickshell: %s\n' "$local_error" >&2
+fi
+exit 1

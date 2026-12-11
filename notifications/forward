@@ -1,0 +1,75 @@
+#!/usr/bin/env python3
+"""Send Dunst alerts to Islu."""
+from html import unescape
+import json
+import os
+import re
+import socket
+from pathlib import Path
+
+
+def show_link(match):
+    address = unescape(match.group(2)).strip()
+    label = match.group(3)
+    if not re.fullmatch(r'https?://[^\s<>"\x27]+', address, re.IGNORECASE):
+        return label
+    if unescape(label).strip() == address:
+        return label
+    return f"{label} ({match.group(2)})"
+
+
+def plain_text(value, limit=220):
+    value = re.sub(r"""<a\b[^>]*\bhref\s*=\s*(["'])(.*?)\1[^>]*>(.*?)</a\s*>""",
+                   show_link, value, flags=re.IGNORECASE | re.DOTALL)
+    value = re.sub(r"<br\s*/?>", " ", value, flags=re.IGNORECASE)
+    value = re.sub(r"</?(?:b|i|u|a|img|span)\b[^>]*>", "", value, flags=re.IGNORECASE)
+    return " ".join(unescape(value).split())[:limit]
+
+
+def control_event(app, category, summary, body):
+    level = os.environ.get("DUNST_PROGRESS", "")
+    if not re.fullmatch(r"[0-9]{1,3}", level):
+        match = re.fullmatch(r"([0-9]{1,3})(?:%|\.*)?", summary)
+        level = match[1] if match else ""
+    muted = summary.lower() == "muted"
+    unmuted = summary.lower() == "unmuted"
+    category = category.lower()
+    if category in ("device.brightness", "device.volume"):
+        control = category.rsplit(".", 1)[-1]
+    elif app.lower() == "t2" and (level or muted or unmuted):
+        # Old key scripts share a sender and replace ID.
+        icon = Path(os.environ.get("DUNST_ICON_PATH", "")).name
+        if icon in ("muted-mic.svg", "unmuted-mic.svg"):
+            return None
+        backlight = (re.fullmatch(r"[\w.-]+", body) and body not in (".", "..")
+                     and (Path("/sys/class/backlight") / body / "max_brightness").is_file())
+        control = "brightness" if backlight or body == "Software brightness" else "volume"
+    else:
+        return None
+    return {"control": control, "level": min(100, int(level)) if level else None,
+            "muted": muted}
+
+
+runtime = os.environ.get("XDG_RUNTIME_DIR")
+app = os.environ.get("DUNST_APP_NAME", "").strip()
+if runtime and app:
+    alert = {
+        "app": app[:80],
+        "desktop": os.environ.get("DUNST_DESKTOP_ENTRY", "")[:128],
+        "summary": plain_text(os.environ.get("DUNST_SUMMARY", "")),
+        "body": plain_text(os.environ.get("DUNST_BODY", ""), 1600),
+        "category": os.environ.get("DUNST_CATEGORY", "")[:128],
+        "id": os.environ.get("DUNST_ID", "")[:24],
+        "tag": os.environ.get("DUNST_STACK_TAG", "")[:128],
+    }
+    control = control_event(app, alert["category"], alert["summary"], alert["body"])
+    if control is not None:
+        alert = control
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(0.2)
+            connection.connect(str(Path(runtime) / "islu-notifications.sock"))
+            connection.sendall((json.dumps(alert) + "\n").encode())
+            connection.recv(1)
+    except OSError:
+        pass

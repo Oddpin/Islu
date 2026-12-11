@@ -1,0 +1,19 @@
+# Managed by Islu's autostart installer.
+[Unit]
+Description=Islu desktop island
+PartOf=graphical-session.target
+After=graphical-session-pre.target
+ConditionEnvironment=WAYLAND_DISPLAY
+ConditionEnvironment=HYPRLAND_INSTANCE_SIGNATURE
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=:"@LAUNCHER@" -n
+Restart=on-failure
+RestartSec=4
+RestartPreventExitStatus=127
+
+[Install]
+WantedBy=graphical-session.target
