@@ -1,12 +1,29 @@
 # Islu
 
-Islu is a Dynamic Island for Linux desktops running Hyprland. It puts the clock, weather, media controls, a focus timer, to-dos, and notifications in one small pill. Hover to open it and scroll to switch tabs. In fullscreen, hover at the top edge.
+**A Dynamic Island for Linux, built for Hyprland with Quickshell.**
 
-## Demo
+A small desktop overlay that puts everyday controls and notifications within reach.
 
-https://github.com/user-attachments/assets/29779035-d9c0-45bd-99eb-a67258312a19
+## Preview
+
+[![Islu desktop preview](assets/demo/preview.webp)](assets/demo/islu.mp4)
+
+[Watch the full demo (60 FPS)](assets/demo/islu.mp4)
+
+## Features
+
+- Clock, weather, battery and CPU temperature.
+- Now playing, media controls and Spotify shortcuts.
+- Focus timer, stopwatch, alarms and to-dos.
+- Up to four customizable Quick Apps.
+- App and system notifications, volume and brightness feedback.
+- Time-based backgrounds, adjustable opacity and launch on login.
+
+Hover to expand Islu, scroll to switch tabs. In fullscreen, hover at the top edge.
 
 ## Install
+
+Islu requires a Hyprland session and a compatible Quickshell build.
 
 **Arch Linux**
 
@@ -27,7 +44,7 @@ sudo apt install quickshell python3 curl upower pipewire-audio \
 
 ## Run
 
-Download **Code → Download ZIP** into Downloads.
+[Download the ZIP](https://github.com/Oddpin/Islu/archive/refs/heads/main.zip) into Downloads, then run:
 
 ```sh
 cd ~/Downloads
@@ -36,7 +53,7 @@ cd Islu-main
 ./run -n -d
 ```
 
-Islu says hi on your first launch. Once is enough. To close it, run `./run kill`.
+Enable **Settings → Launch on login** for automatic startup with systemd. Run `./run kill` to close Islu.
 
 <details>
 <summary>Arch fix for a Qt version mismatch</summary>
@@ -55,23 +72,49 @@ cd ~/Downloads/Islu-main
 
 ## Optional setup
 
-Run these commands from the Islu folder.
+Run setup commands from the Islu folder.
 
-- **Open on startup** — Choose **Allow** after the welcome tour or use **Settings → Startup**. On systemd, you can also run `./autostart/install` manually. For other Hyprland setups, add the full path to `run -n` to your startup config.
-- **Dunst notifications** — Run `./notifications/install-dunst`, then turn on **Notifications** in Islu Settings.
+- **Notifications** — Install Dunst, run `./notifications/install-dunst`, and enable **App notifications**.
+- **Fullscreen contrast** — Install `grim`.
+- **Wi-Fi network names** — Install `wireless_tools` on Arch or `wireless-tools` on Ubuntu.
+- **Spotify** — Install and sign in to Spotify. For background launch, install `spotify-launcher` and `xdotool` on supported setups.
 
-### Brave and Chrome video volume
+<details>
+<summary>Manual startup setup</summary>
+
+Run `./autostart/install` on systemd, or add the full path to `run -n` to your Hyprland startup config.
+
+</details>
+
+<details>
+<summary>Browser controls and downloads</summary>
 
 1. Run `./browser/volume-bridge install brave chrome`. Use just `brave` or `chrome` for one browser.
-2. Open `brave://extensions` or `chrome://extensions` and enable **Developer mode**.
-3. Click **Load unpacked**, pick `browser/brave` inside Islu, and reload your video tabs.
+2. Open your browser's extensions page and enable **Developer mode**.
+3. Select **Load unpacked**, choose `browser/brave` inside Islu, and reload your video tabs.
+
+Reload the extension after updates. Allow downloads access for download notifications.
+
+</details>
+
+<details>
+<summary>Volume and brightness shortcuts</summary>
+
+For feedback at 0% and 100%, call `controls/show-feedback` from your keybinding script after adjusting the level. Pass the current percentage and mute state for volume.
+
+```sh
+./controls/show-feedback volume 100 false
+./controls/show-feedback brightness 0
+```
+
+Use the full script path in your keybindings.
+
+</details>
 
 ## Privacy
 
-Automatic weather location uses your public IP through IPWho.is. You can choose a city in Settings instead. Weather and city search use Open-Meteo.
+Weather uses Open-Meteo and IPWho.is for automatic location. You can set a city manually. Screen contrast sampling, browser media, download notifications, and control feedback stay local.
 
 ## License
 
 [MIT](LICENSE) for the source code. The bundled fonts have their own [licenses](assets/fonts).
-
-Intro narration by elevenlabs.io
