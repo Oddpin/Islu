@@ -6,9 +6,7 @@ A small desktop overlay that puts everyday controls and notifications within rea
 
 ## Preview
 
-[![Islu desktop preview](assets/demo/preview.webp)](assets/demo/islu.mp4)
-
-[Watch the full demo (60 FPS)](assets/demo/islu.mp4)
+https://github.com/user-attachments/assets/b789c7af-b111-4cda-886a-94d1f0d9aa77
 
 ## Features
 
