@@ -42,12 +42,12 @@ sudo apt install quickshell python3 curl upower pipewire-audio \
 
 ## Run
 
-[Download the ZIP](https://github.com/Oddpin/Islu/archive/refs/heads/main.zip) into Downloads, then run:
+[Download Islu.zip](https://github.com/Oddpin/Islu/releases/latest/download/Islu.zip) from the latest release into Downloads, then run:
 
 ```sh
 cd ~/Downloads
-unzip Islu-main.zip
-cd Islu-main
+unzip Islu.zip
+cd Islu
 ./run -n -d
 ```
 
@@ -62,7 +62,7 @@ cd "$(mktemp -d)"
 git clone https://gitlab.archlinux.org/archlinux/packaging/packages/quickshell.git
 cd quickshell
 makepkg -si
-cd ~/Downloads/Islu-main
+cd ~/Downloads/Islu
 ./run -n -d
 ```
 
