@@ -2,7 +2,7 @@
 [Unit]
 Description=Islu desktop island
 PartOf=graphical-session.target
-After=graphical-session-pre.target
+After=graphical-session-pre.target wayland-session-waitenv.service
 ConditionEnvironment=WAYLAND_DISPLAY
 ConditionEnvironment=HYPRLAND_INSTANCE_SIGNATURE
 StartLimitIntervalSec=60

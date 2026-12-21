@@ -6,6 +6,23 @@ let targets = new Map();
 let activeTab;
 let retryAfter = 0;
 
+function ensureHost() {
+    if (host || Date.now() < retryAfter) return !!host;
+    host = api.runtime.connectNative(hostName);
+    host.onDisconnect.addListener(() => {
+        void api.runtime.lastError;
+        host = null;
+        retryAfter = Date.now() + 5000;
+    });
+    host.onMessage.addListener(message => {
+        const frame = targets.get(message.token);
+        if (!frame) return;
+        const target = frame.documentId ? { documentId: frame.documentId } : { frameId: frame.frameId };
+        api.tabs.sendMessage(frame.tabId, message, target).catch(() => {});
+    });
+    return true;
+}
+
 function update() {
     const reported = [...frames.values()].flatMap(frame => frame.items.map(item => ({ ...item, frame })));
     const primaryTabs = new Set(reported.filter(item => item.primary && item.frame.frameId === 0)
@@ -13,20 +30,7 @@ function update() {
     const items = reported.filter(item => !primaryTabs.has(item.frame.tabId) || (item.primary && item.frame.frameId === 0));
     targets = new Map(items.map(item => [item.token, item.frame]));
 
-    if (!host && items.length && Date.now() >= retryAfter) {
-        host = api.runtime.connectNative(hostName);
-        host.onDisconnect.addListener(() => {
-            void api.runtime.lastError;
-            host = null;
-            retryAfter = Date.now() + 5000;
-        });
-        host.onMessage.addListener(message => {
-            const frame = targets.get(message.token);
-            if (!frame) return;
-            const target = frame.documentId ? { documentId: frame.documentId } : { frameId: frame.frameId };
-            api.tabs.sendMessage(frame.tabId, message, target).catch(() => {});
-        });
-    }
+    if (items.length) ensureHost();
     if (host) {
         const preferred = items.find(item => item.frame.tabId === activeTab && item.playing)
             ?? items.find(item => item.frame.tabId === activeTab) ?? items.find(item => item.playing) ?? items[0];
@@ -37,6 +41,17 @@ function update() {
         });
     }
 }
+
+api.downloads?.onChanged.addListener(async change => {
+    if (change.state?.current !== "complete") return;
+    try {
+        const [download] = await api.downloads.search({ id: change.id });
+        if (download?.state === "complete" && download.filename && ensureHost())
+            host.postMessage({ kind: "download-complete", path: download.filename });
+    } catch (error) {
+        console.debug("Islu could not relay the completed download", error);
+    }
+});
 
 function removeFrames(tabId, frameId, keepKey) {
     for (const [key, entry] of frames) {

@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Controls.Basic as Controls
 import QtQuick.Shapes
 import Quickshell
 import Quickshell.Hyprland
@@ -15,10 +14,6 @@ import "qml/services" as Services
 ShellRoot {
     id: root
 
-    component PanelLabel: Ui.IslandLabel {
-        panelOpacity: preferences.backgroundOpacity / 100
-    }
-
     readonly property var islandScreen: Quickshell.screens.find(output => output.name === Hyprland.focusedMonitor?.name)
         ?? Quickshell.screens[0] ?? null
     readonly property int islandTop: 25
@@ -27,8 +22,27 @@ ShellRoot {
     readonly property int restingHeight: 42
     readonly property int expandedWidth: 320
     readonly property int expandedHeight: 172
+    readonly property int homeWidth: 336
+    readonly property int homeHeight: 180
+    readonly property bool alarmEditorOpen: expanded && selectedTab === "focus" && focusPage.alarmEditing
+    readonly property int spotifyPlaylistLimit: 5
+    readonly property int quickAppLimit: 4
+    readonly property real minimumBackgroundOpacity: 0.5
+    readonly property real effectiveBackgroundOpacity: minimumBackgroundOpacity
+        + (1 - minimumBackgroundOpacity) * preferences.backgroundOpacity / 100
+    readonly property string idleHomeTheme: preferences.homeThemeMode === "auto" ? homeTheme : "amoled"
+    readonly property string expandedHomeTheme: preferences.homeThemeMode === "amoled" ? "" : homeTheme
+    readonly property string homeTheme: {
+        const hour = clock.hour
+        if (hour < 5) return "midnight"
+        if (hour < 7) return "earlyMorning"
+        if (hour < 12) return "morning"
+        if (hour < 17) return "afternoon"
+        if (hour < 20) return "evening"
+        return "night"
+    }
     readonly property bool windowBehind: overlap.covered
-    readonly property bool islandInteractive: !windowBehind || edgeRevealed
+    readonly property bool islandInteractive: alarmClock.ringing || alarmEditorOpen || !windowBehind || edgeRevealed
     readonly property color microphoneColor: "#f3ad68"
     readonly property int microphoneFooterHeight: 26
     property bool existingUser: false
@@ -103,9 +117,16 @@ ShellRoot {
     property bool expanded: false
     property bool edgeRevealed: false
     property string selectedTab: "clock"
+    readonly property bool hasFocusSession: alarmClock.ringing || focus.inSession || focus.finished
     property bool spotifyViewOpen: false
-    property bool lastSpotifyOpen: false
+    property var spotifyStandbyTrack: null
+    readonly property bool spotifyPlaying: desktopSpotify.player?.isPlaying ?? false
     property bool desktopSpotifySelected: false
+    property bool spotifyStartedFromIsland: false
+    property bool spotifyObservedPlaying: false
+    readonly property bool spotifyPauseGraceActive: !spotifyPlaying
+        && (spotifyStartedFromIsland || spotifyObservedPlaying || spotifyPauseTimeout.running)
+    readonly property bool keepSpotifySelected: desktopSpotifySelected || spotifyPauseGraceActive
     property bool mediaSourcesOpen: false
     property string mediaSourceName: ""
     property string mediaVideoToken: ""
@@ -114,7 +135,7 @@ ShellRoot {
     readonly property var availableTabs: ["clock", "media", "focus", "todo", "settings"]
     property string completionMonitor: ""
     property string completedMode: "focus"
-    readonly property string completionLabel: completedMode === "break" ? "Break complete" : "Focus complete"
+    readonly property string completionLabel: completedMode === "timer" ? "Timer complete" : "Focus complete"
     readonly property bool focusNoticeVisible: focusNoticeTimer.running
     readonly property bool showingFocusNotice: focusNoticeVisible || pill.focusNoticeProgress > 0
     property string batteryNoticeKind: ""
@@ -135,17 +156,19 @@ ShellRoot {
     property string controlKind: "volume"
     property int controlLevel: 0
     property bool controlMuted: false
-    property int controlRevision: 0
+    property double lastVolumeFeedbackAt: 0
     property int fallbackVolumeLevel: 0
     readonly property bool canShowControlNotice: !showingFocusNotice && !showingBatteryNotice
-        && (!expanded || (!settingsOpen && !todoPage.editing && !spotifyOnTab))
+        && (!expanded || (!settingsOpen && !todoPage.editing && !spotifyOnTab && !alarmEditorOpen))
         && !savedDelay.running && !savedVisible && pill.savedProgress === 0
-    readonly property bool showingIslandNotice: showingFocusNotice || showingBatteryNotice
+    readonly property bool showingIslandNotice: !alarmClock.ringing && (showingFocusNotice || showingBatteryNotice
         || controlNoticeTimer.running || pill.controlNoticeProgress > 0
-        || appNotifications.active || pill.appNoticeProgress > 0
+        || appNotifications.active || pill.appNoticeProgress > 0)
     readonly property bool canShowBatteryNotice: batteryNoticesEnabled && Number.isFinite(batteryLevel) && !showingFocusNotice
-        && !settingsOpen && !savedDelay.running && !savedVisible && pill.savedProgress === 0
+        && !settingsOpen && !alarmEditorOpen && !savedDelay.running && !savedVisible && pill.savedProgress === 0
     readonly property var islandTargetScreen: {
+        if (alarmClock.ringing)
+            return islandScreen
         const name = showingFocusNotice ? completionMonitor : showingBatteryNotice ? batteryNoticeMonitor : ""
         return Quickshell.screens.find(output => output.name === name) ?? islandScreen
     }
@@ -154,8 +177,15 @@ ShellRoot {
         && player.dbusName !== "org.mpris.MediaPlayer2.playerctld"
         && player.playbackState !== MprisPlaybackState.Stopped
         && (player.isPlaying || player.trackTitle.trim()))
+    readonly property bool retainSpotifyPlayback: !mediaSourceName && keepSpotifySelected
+        && (!!desktopSpotify.player || !!desktopSpotify.lastTrack)
     readonly property var mediaPlayer: mediaPlayers.find(player => player.dbusName === mediaSourceName)
-        ?? (desktopSpotifySelected && desktopSpotify.hasTrack ? desktopSpotify.player : selectMediaPlayer(mediaPlayers))
+        ?? (retainSpotifyPlayback ? desktopSpotify.player : selectMediaPlayer(mediaPlayers))
+    readonly property bool showSpotifyLibraryPlayback: !mediaSourceName && desktopSpotify.libraryPlaybackActive
+        && (desktopSpotifySelected || spotifyPauseGraceActive)
+    readonly property bool musicIdle: !spotifyStandbyTrack && !showSpotifyLibraryPlayback && !retainSpotifyPlayback && (!mediaPlayer
+        || (mediaPlayer === desktopSpotify.player && !spotifyPlaying && !keepSpotifySelected
+            && !mediaSourceName && !!desktopSpotify.lastTrack))
     property var mediaVolumes: []
     readonly property var selectedMediaVolume: mediaVolumes.find(volume => volume.player === mediaPlayer) ?? null
     readonly property var mediaSourceChoices: {
@@ -189,13 +219,51 @@ ShellRoot {
     function tapSpotifyShortcut(): void {
         if (!displayPreferencesLoaded)
             return
-        if (mediaPlayer || lastSpotifyOpen || !desktopSpotify.lastTrack?.uri) {
+        if (!desktopSpotify.lastTrack) {
             spotifyViewOpen = true
             return
         }
-        lastSpotifyOpen = true
+        spotifyStandbyTrack = desktopSpotify.lastTrack
+    }
+
+    function playSpotifyStandby(): void {
+        if (!spotifyStandbyTrack && retainSpotifyPlayback && !desktopSpotify.player)
+            spotifyStandbyTrack = desktopSpotify.lastTrack
+        if (!spotifyStandbyTrack)
+            return
+        const uri = spotifyStandbyTrack.uri
+        if (desktopSpotify.pendingReplay === uri) {
+            desktopSpotify.requestReplay(uri)
+            endIslandSpotifyPlayback()
+            return
+        }
+        mediaSourceName = ""
+        mediaVideoToken = ""
+        beginIslandSpotifyPlayback()
+        desktopSpotify.requestReplay(uri)
+    }
+
+    function beginIslandSpotifyPlayback(): void {
         desktopSpotifySelected = true
-        Qt.callLater(mediaPage.poke)
+        spotifyStartedFromIsland = true
+        if (spotifyPlaying) {
+            spotifyPauseTimeout.stop()
+        } else {
+            // Allow Spotify time to connect before playback has started.
+            spotifyPauseTimeout.interval = 60000
+            spotifyPauseTimeout.restart()
+        }
+    }
+
+    function endIslandSpotifyPlayback(): void {
+        spotifyPauseTimeout.stop()
+        spotifyStartedFromIsland = false
+        desktopSpotifySelected = false
+    }
+
+    Timer {
+        id: spotifyPauseTimeout
+        onTriggered: root.endIslandSpotifyPlayback()
     }
 
     function chooseMediaSource(name: string, token: string): void {
@@ -203,32 +271,81 @@ ShellRoot {
                 && (source.item?.token ?? "") === token))
             return
 
+        spotifyStandbyTrack = null
         desktopSpotifySelected = false
         mediaSourceName = name
         mediaVideoToken = token
         mediaSourcesOpen = false
     }
 
-    function pinSpotifyFavorite(name: string, link: string): void {
+    function pinSpotifyFavorite(link: string): void {
         const uri = desktopSpotify.spotifyUri(link)
-        const label = name.trim().slice(0, 48)
         const favorites = preferences.spotifyFavorites
-        if (!label || !uri) {
-            spotifyPanel.favoriteMessage = "Enter a name and a Spotify song, album, or playlist link."
+        if (!uri.startsWith("spotify:playlist:")) {
+            spotifyPanel.favoriteMessage = "Enter a valid Spotify playlist link."
         } else if (favorites.some(entry => entry.uri === uri)) {
             spotifyPanel.favoriteMessage = "That link is already pinned."
-        } else if (favorites.length < 5) {
-            preferences.spotifyFavorites = favorites.concat({title: label, uri})
-            spotifyPanel.finishPin()
-            saveDisplayPreferences()
+        } else if (favorites.length < spotifyPlaylistLimit) {
+            spotifyPanel.favoriteMessage = ""
+            desktopSpotify.requestPlaylistMetadata(uri)
+        } else {
+            spotifyPanel.favoriteMessage = "Remove a playlist to free up a slot."
         }
+    }
+
+    function acceptSpotifyPlaylistMetadata(uri: string, title: string, requested: bool): void {
+        const favorites = preferences.spotifyFavorites
+        const existing = favorites.find(entry => entry.uri === uri)
+        if (existing) {
+            if (title && existing.title !== title) {
+                preferences.spotifyFavorites = favorites.map(entry => entry.uri === uri ? {title, uri} : entry)
+                saveDisplayPreferences()
+            }
+            if (requested) spotifyPanel.finishPin()
+        } else if (requested) {
+            if (!title) {
+                spotifyPanel.favoriteMessage = "Couldn’t load playlist. Check link or retry."
+            } else if (favorites.length >= spotifyPlaylistLimit) {
+                spotifyPanel.favoriteMessage = "Remove a playlist to free up a slot."
+            } else {
+                preferences.spotifyFavorites = favorites.concat({title, uri})
+                spotifyPanel.finishPin()
+                saveDisplayPreferences()
+            }
+        }
+    }
+
+    function clearSpotifySelection(): void {
+        if (!spotifyStandbyTrack || desktopSpotify.pendingReplay !== spotifyStandbyTrack.uri)
+            spotifyStandbyTrack = null
+        desktopSpotifySelected = false
     }
 
     onSelectedTabChanged: {
         if (selectedTab !== "media") {
-            lastSpotifyOpen = false
-            desktopSpotifySelected = false
             mediaSourcesOpen = false
+            if (pill.mediaProgress === 0)
+                clearSpotifySelection()
+        }
+    }
+
+    onSpotifyPlayingChanged: {
+        if (spotifyPlaying) {
+            spotifyObservedPlaying = true
+            spotifyStandbyTrack = null
+            spotifyPauseTimeout.stop()
+        } else if (spotifyStartedFromIsland || spotifyObservedPlaying) {
+            spotifyPauseTimeout.interval = 5 * 60 * 1000
+            spotifyPauseTimeout.restart()
+            spotifyObservedPlaying = false
+        }
+    }
+
+    Connections {
+        target: desktopSpotify
+        function onPendingReplayChanged() {
+            if (!desktopSpotify.pendingReplay && (!root.expanded || root.selectedTab !== "media"))
+                root.spotifyStandbyTrack = null
         }
     }
 
@@ -304,7 +421,7 @@ ShellRoot {
         target: root.previewPlayer
         function onIsPlayingChanged(): void { Qt.callLater(root.previewTrack) }
         function onTrackArtUrlChanged(): void {
-            if (trackPreviewTimer.running && root.mediaTrackKey === root.lastPreviewKey)
+            if (trackPreviewTimer.running && root.mediaTrackKey === root.previewTrackDetails?.key)
                 root.updatePreviewDetails()
         }
     }
@@ -363,12 +480,13 @@ ShellRoot {
         showBattery: preferences.showBattery,
         batteryAlertThreshold: preferences.batteryAlertThreshold,
         focusMinutes: preferences.focusMinutes,
-        breakMinutes: preferences.breakMinutes,
         focusChimeEnabled: preferences.focusChimeEnabled,
         backgroundOpacity: preferences.backgroundOpacity,
+        homeThemeMode: preferences.homeThemeMode,
         timeFormat: preferences.timeFormat,
         temperatureUnit: preferences.temperatureUnit,
         spotifyFavorites: preferences.spotifyFavorites,
+        quickAppIds: preferences.quickAppIds,
         notificationsEnabled: preferences.notificationsEnabled
     }, null, 4) + "\n"
     readonly property string cityKey: manualLocation
@@ -389,38 +507,64 @@ ShellRoot {
     onWindowBehindChanged: {
         edgeDelay.stop()
         edgeClose.stop()
-        edgeRevealed = false
+        if (alarmClock.ringing || alarmEditorOpen) {
+            edgeRevealed = windowBehind
+            return
+        }
 
         if (windowBehind) {
             expandDelay.stop()
             collapseDelay.stop()
-            expanded = false
-        } else if (expanded && !bodyHover.hovered) {
-            collapseDelay.restart()
+            if (expanded && (bodyHover.hovered || homeFace.appFolder.launchHovered
+                    || settingsPage.editing || todoPage.editing)) {
+                edgeRevealed = true
+            } else {
+                edgeRevealed = false
+                expanded = false
+            }
+        } else {
+            edgeRevealed = false
+            if (expanded && !bodyHover.hovered && !homeFace.appFolder.launchHovered)
+                collapseDelay.restart()
+        }
+    }
+
+    onAlarmEditorOpenChanged: {
+        if (alarmEditorOpen) {
+            collapseDelay.stop()
+            edgeClose.stop()
+        } else if (expanded && !alarmClock.ringing) {
+            if (windowBehind)
+                edgeRevealed = true
+            if (!bodyHover.hovered && !edgeHover.hovered) {
+                if (windowBehind) edgeClose.restart()
+                else collapseDelay.restart()
+            }
         }
     }
 
     onExpandedChanged: {
         if (expanded) {
-            if (focus.inSession || focus.finished)
+            if (hasFocusSession && pill.progress <= 0.001)
                 selectedTab = "focus"
-            openingDisplaySettings = displaySettings
-            openingCityKey = cityKey
+            if (pill.progress <= 0.001 || openingDisplaySettings === "") {
+                openingDisplaySettings = displaySettings
+                openingCityKey = cityKey
+            }
             savedDelay.stop()
             checkSavedAfterCollapse = false
             savedVisible = false
         } else {
             pill.tabScrollDirection = 0
+            pill.scrollingList = false
             settingsPage.finishEditing()
             if (settingsChanged || writingDisplaySettings !== "" || cityWritePending)
                 savedDelay.restart()
-            if (selectedTab !== "media")
-                selectedTab = "clock"
         }
     }
 
     onShowingIslandNoticeChanged: {
-        if (showingIslandNotice || !expanded || bodyHover.hovered)
+        if (alarmClock.ringing || showingIslandNotice || !expanded || bodyHover.hovered)
             return
         if (!windowBehind) {
             collapseDelay.restart()
@@ -430,16 +574,24 @@ ShellRoot {
         }
     }
 
-    function showControlNotice(kind: string, level: int, muted: bool): void {
+    function openNotificationLink(url: string): void {
+        if (/^https?:\/\//i.test(url))
+            Quickshell.execDetached([
+                decodeURIComponent(Qt.resolvedUrl("scripts/open-browser").toString().replace(/^file:\/\//, "")), url
+            ])
+    }
+
+    function showControlNotice(kind: string, level: int, muted: bool, forceFeedback: bool): void {
         if (!canShowControlNotice)
             return
         const repeated = controlNoticeTimer.running && controlKind === kind
             && controlLevel === level && controlMuted === muted
-        if (!repeated) {
+        if (!repeated || forceFeedback) {
             controlKind = kind
             controlLevel = level
             controlMuted = muted
-            controlRevision++
+            if (kind === "volume")
+                lastVolumeFeedbackAt = Date.now()
         }
         controlNoticeTimer.restart()
     }
@@ -453,7 +605,7 @@ ShellRoot {
         previousOutputPercent = outputPercent
         previousOutputMuted = outputMuted
         if (changed)
-            showControlNotice("volume", outputPercent, outputMuted)
+            showControlNotice("volume", outputPercent, outputMuted, false)
     }
 
     onVolumeAudioChanged: Qt.callLater(checkOutputVolume)
@@ -474,7 +626,7 @@ ShellRoot {
             onRead: line => {
                 const level = Number(line)
                 if (line.trim() && Number.isInteger(level) && level >= 0 && level <= 100)
-                    root.showControlNotice("brightness", level, false)
+                    root.showControlNotice("brightness", level, false, false)
             }
         }
     }
@@ -484,13 +636,19 @@ ShellRoot {
         notificationsEnabled: preferences.notificationsEnabled
         ready: root.displayPreferencesLoaded
         held: appNoticeHover.hovered
-        onControlChanged: (control, level, muted) => {
-            if (control === "brightness" && level !== null)
-                root.showControlNotice(control, level, false)
+        noticeVisible: pill.appNoticeProgress > 0
+        onControlChanged: (control, level, muted, keyEvent) => {
+            if (keyEvent && level !== null) {
+                root.showControlNotice(control, level, control === "volume" && muted, true)
+            } else if (control === "brightness" && level !== null)
+                root.showControlNotice(control, level, false, false)
             else if (control === "volume" && root.outputPercent < 0) {
                 if (level !== null)
                     root.fallbackVolumeLevel = level
-                root.showControlNotice(control, root.fallbackVolumeLevel, muted)
+                root.showControlNotice(control, root.fallbackVolumeLevel, muted, false)
+            } else if (control === "volume" && level === root.outputPercent
+                    && (level === 0 || level === 100) && Date.now() - root.lastVolumeFeedbackAt >= 80) {
+                root.showControlNotice("volume", root.outputPercent, root.outputMuted, true)
             }
         }
         canPresent: !root.expanded && root.canShowControlNotice
@@ -573,7 +731,6 @@ ShellRoot {
         preferences.batteryAlertThreshold = Number.isFinite(threshold)
             ? Math.max(1, Math.min(100, Math.round(threshold))) : 15
         preferences.focusMinutes = sessionMinutes(saved?.focusMinutes, 25)
-        preferences.breakMinutes = sessionMinutes(saved?.breakMinutes, 5)
         preferences.focusChimeEnabled = saved?.focusChimeEnabled !== false
         const format = saved?.timeFormat
         preferences.timeFormat = format === "12" || (format == null && saved?.use24Hour === false)
@@ -584,10 +741,15 @@ ShellRoot {
                 typeof entry?.title === "string" && entry.title.trim()
                 && typeof entry?.uri === "string" && entry.uri && desktopSpotify.spotifyUri(entry.uri) === entry.uri).slice(0, 6)
             : []
+        preferences.quickAppIds = Array.isArray(saved?.quickAppIds)
+            ? [...new Set(saved.quickAppIds.filter(id => typeof id === "string" && id.trim()))].slice(0, quickAppLimit)
+            : null
         // Carry over permission to show previews.
         preferences.notificationsEnabled = typeof saved?.notificationsEnabled === "boolean"
             ? saved.notificationsEnabled
             : saved?.notificationPreviews === true && appNotifications.hadEnabledCategory(saved?.notificationCategories)
+        preferences.homeThemeMode = ["auto", "hover", "amoled"].includes(saved?.homeThemeMode)
+            ? saved.homeThemeMode : "auto"
         const opacity = saved?.backgroundOpacity
         preferences.backgroundOpacity = Number.isFinite(opacity)
             ? Math.max(0, Math.min(100, Math.round(opacity))) : 100
@@ -666,6 +828,8 @@ ShellRoot {
     readonly property string fontFamily: clockFont.status === FontLoader.Ready ? "Nunito" : "Noto Sans"
     readonly property var battery: UPower.displayDevice
     readonly property bool hasBattery: battery?.ready && battery.isPresent
+    readonly property bool batteryPluggedIn: hasBattery && !UPower.onBattery
+    readonly property bool batteryCharging: batteryPluggedIn && battery.state === UPowerDeviceState.Charging
     readonly property real batteryLevel: {
         const level = hasBattery ? battery.percentage : NaN
         return Number.isFinite(level) && level >= 0 && level <= 1 ? level : NaN
@@ -674,8 +838,8 @@ ShellRoot {
         if (!hasBattery)
             return ""
 
-        const pluggedIn = !UPower.onBattery
-        const charging = pluggedIn && battery.state === UPowerDeviceState.Charging
+        const pluggedIn = batteryPluggedIn
+        const charging = batteryCharging
         if (pluggedIn && battery.state === UPowerDeviceState.FullyCharged)
             return "Full"
 
@@ -694,6 +858,20 @@ ShellRoot {
 
     IpcHandler {
         target: "preview"
+
+        function track(): bool {
+            if (!root.canPreviewTrack || alarmClock.ringing)
+                return false
+            root.updatePreviewDetails()
+            const details = root.previewTrackDetails
+            root.previewTrackDetails = {
+                key: "preview:" + Date.now(),
+                title: details.title || "SHARMEELI",
+                artwork: details.artwork
+            }
+            trackPreviewTimer.restart()
+            return true
+        }
 
         function setMode(mode: string): bool {
             if (mode !== "compact" && mode !== "expanded")
@@ -817,10 +995,10 @@ ShellRoot {
         restingHeight: root.restingHeight
         expandedWidth: root.expandedWidth
         expandedHeight: root.expandedHeight
-        compactText: focus.inSession ? focus.countdown : clock.digits
+        compactText: focus.inSession ? focus.displayTime : clock.digits
         homeTime: clock.digits
         homePeriod: clock.use24Hour ? "" : clock.dayPeriod
-        panelOpacity: preferences.backgroundOpacity / 100
+        panelOpacity: root.effectiveBackgroundOpacity
         homeDate: preferences.showDate ? clock.dateLabel : ""
         fontFamily: root.fontFamily
         compactFontFamily: compactClockFont.status === FontLoader.Ready ? "Inter" : root.fontFamily
@@ -847,12 +1025,13 @@ ShellRoot {
         property bool showBattery: true
         property int batteryAlertThreshold: 15
         property int focusMinutes: 25
-        property int breakMinutes: 5
         property bool focusChimeEnabled: true
         property int backgroundOpacity: 100
+        property string homeThemeMode: "auto"
         property string timeFormat: "24"
         property string temperatureUnit: "C"
         property var spotifyFavorites: []
+        property var quickAppIds: null
         property bool notificationsEnabled: false
     }
 
@@ -935,7 +1114,84 @@ ShellRoot {
         id: desktopSpotify
 
         artworkTargets: root.spotifyOnTab
-            ? preferences.spotifyFavorites.map(entry => entry.uri) : []
+            ? preferences.spotifyFavorites.slice(0, root.spotifyPlaylistLimit).map(entry => entry.uri) : []
+        onPlaylistMetadataResolved: (uri, title, requested) => root.acceptSpotifyPlaylistMetadata(uri, title, requested)
+    }
+
+    property var installedQuickApps: []
+    property var defaultQuickAppIds: []
+    readonly property var quickAppIds: preferences.quickAppIds ?? defaultQuickAppIds
+    property var homeApps: []
+    readonly property var quickAppCatalog: installedQuickApps.filter(Boolean).map(app => ({
+        id: app.id,
+        name: app.name,
+        genericName: app.genericName,
+        keywords: app.keywords,
+        iconUrl: Quickshell.iconPath(app.icon || "application-x-executable", true),
+        available: true
+    }))
+    readonly property var selectedQuickApps: quickAppIds.map(id => quickAppCatalog.find(app => app.id === id)
+        ?? {id, name: id, genericName: "", iconUrl: "", available: false})
+
+    function sameQuickApps(first: var, second: var): bool {
+        return first.length === second.length && first.every((entry, index) => entry === second[index])
+    }
+
+    function refreshSelectedHomeApps(): void {
+        const selected = quickAppIds.map(id => installedQuickApps.find(app => app?.id === id)).filter(Boolean)
+        if (!sameQuickApps(homeApps, selected))
+            homeApps = selected
+    }
+
+    onInstalledQuickAppsChanged: refreshSelectedHomeApps()
+    onQuickAppIdsChanged: refreshSelectedHomeApps()
+
+    function refreshHomeApps(): void {
+        const installed = DesktopEntries.applications.values.filter(app => app?.id && app.name
+            && !app.noDisplay && !app.runInTerminal)
+            .sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id))
+        if (!sameQuickApps(installedQuickApps, installed))
+            installedQuickApps = installed
+        const groups = [
+            ["code", "com.visualstudio.code", "codium", "org.gnome.TextEditor", "org.kde.kate"],
+            ["spotify-launcher", "spotify", "com.spotify.Client", "rhythmbox", "org.gnome.Rhythmbox3"],
+            ["brave-browser", "firefox", "org.mozilla.firefox", "google-chrome", "chromium"],
+            ["thunar", "org.gnome.Nautilus", "org.kde.dolphin", "org.lxde.pcmanfm-qt", "nemo"]
+        ]
+        const defaults = groups.map(group => group.map(id => DesktopEntries.byId(id))
+            .find(entry => entry && !entry.noDisplay && !entry.runInTerminal)).filter(Boolean).map(app => app.id)
+        if (!sameQuickApps(defaultQuickAppIds, defaults))
+            defaultQuickAppIds = defaults
+    }
+
+    function addQuickApp(id: string): void {
+        if (quickAppIds.length >= quickAppLimit || quickAppIds.includes(id)
+                || !installedQuickApps.some(app => app?.id === id))
+            return
+        preferences.quickAppIds = quickAppIds.concat(id)
+        saveDisplayPreferences()
+    }
+
+    function removeQuickApp(id: string): void {
+        if (!quickAppIds.includes(id))
+            return
+        preferences.quickAppIds = quickAppIds.filter(appId => appId !== id)
+        saveDisplayPreferences()
+    }
+
+    Connections {
+        target: DesktopEntries
+        function onApplicationsChanged() { root.refreshHomeApps() }
+    }
+
+    Component.onCompleted: {
+        spotifyObservedPlaying = spotifyPlaying
+        refreshHomeApps()
+    }
+
+    Services.CpuTemperature {
+        id: cpu
+        active: root.expanded && root.selectedTab === "clock"
     }
 
     Services.WeatherService {
@@ -955,13 +1211,65 @@ ShellRoot {
     Services.FocusTimer {
         id: focus
         focusMinutes: preferences.focusMinutes
-        breakMinutes: preferences.breakMinutes
+        preciseDisplay: root.expanded && root.selectedTab === "focus" && !focusPage.alarmMode && !root.showingIslandNotice
         onCompleted: {
             root.completionMonitor = settingsPage.editing ? root.islandScreen?.name ?? "" : Hyprland.focusedMonitor?.name ?? ""
             root.completedMode = focus.mode
             focusNoticeTimer.restart()
             root.playFocusChime()
         }
+    }
+
+    Services.AlarmClock {
+        id: alarmClock
+        onRingingChanged: Qt.callLater(root.syncAlarmRing)
+    }
+
+    function syncAlarmRing(): void {
+        if (alarmClock.ringing) {
+            expandDelay.stop()
+            collapseDelay.stop()
+            edgeClose.stop()
+            if (windowBehind)
+                edgeRevealed = true
+            root.spotifyViewOpen = false
+            root.mediaSourcesOpen = false
+            root.selectedTab = "focus"
+            root.expanded = true
+        } else {
+            alarmSound.running = false
+            if (!bodyHover.hovered && !edgeHover.hovered) {
+                if (windowBehind && edgeRevealed) {
+                    edgeClose.interval = 260
+                    edgeClose.restart()
+                } else {
+                    collapseDelay.restart()
+                }
+            }
+        }
+    }
+
+    Process {
+        id: alarmSound
+        readonly property string soundPath: decodeURIComponent(Qt.resolvedUrl("assets/audio/alarm-chime.ogg").toString().replace(/^file:\/\//, ""))
+        readonly property real volume: 0.30
+        command: ["sh", "-c", `
+            [ -r "$1" ] || exit 0
+            if command -v pw-play >/dev/null; then
+                exec pw-play --media-role=Notification --volume="$2" "$1"
+            fi
+            if command -v paplay >/dev/null; then
+                exec paplay --volume="$3" "$1"
+            fi
+        `, "islu-alarm", alarmSound.soundPath, String(alarmSound.volume), String(Math.round(alarmSound.volume * 65536))]
+    }
+
+    Timer {
+        interval: 5000
+        repeat: true
+        triggeredOnStart: true
+        running: alarmClock.ringing
+        onTriggered: if (!alarmSound.running) alarmSound.running = true
     }
 
     Process {
@@ -1037,7 +1345,8 @@ ShellRoot {
         id: edgeClose
 
         onTriggered: {
-            if (!edgeHover.hovered && !bodyHover.hovered) {
+            if (root.windowBehind && !alarmClock.ringing && !root.alarmEditorOpen
+                    && !root.showingIslandNotice && !edgeHover.hovered && !bodyHover.hovered && !homeFace.appFolder.launchHovered) {
                 root.expanded = false
                 root.edgeRevealed = false
             }
@@ -1045,6 +1354,7 @@ ShellRoot {
     }
 
     PanelWindow {
+        id: edgePanel
         anchors.top: true
         screen: root.islandScreen
         visible: !root.welcomeOpen && root.windowBehind && root.islandScreen !== null
@@ -1057,16 +1367,60 @@ ShellRoot {
         WlrLayershell.layer: WlrLayer.Overlay
         WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
+        property bool lightBackground: false
+        property bool sampleKnown: false
+        property string sampledScreen: ""
+
+        Timer {
+            interval: 1800
+            repeat: true
+            running: edgePanel.visible
+            triggeredOnStart: true
+            onTriggered: {
+                if (!edgePanel.screen || edgeColorSample.running)
+                    return
+                const screen = edgePanel.screen
+                edgePanel.sampledScreen = screen.name
+                edgeColorSample.command = ["python3", decodeURIComponent(Qt.resolvedUrl("scripts/sample-edge-color").toString().replace(/^file:\/\//, "")),
+                    String(Math.floor(screen.x + screen.width / 2 - 32)), String(Math.round(screen.y) + 4)]
+                edgeColorSample.running = true
+            }
+        }
+
+        Process {
+            id: edgeColorSample
+            stdout: StdioCollector { id: edgeColorResult }
+            onExited: code => {
+                if (code !== 0 || !edgePanel.visible || edgePanel.sampledScreen !== edgePanel.screen?.name)
+                    return
+                const raw = edgeColorResult.text.trim()
+                const brightness = Number(raw)
+                if (!raw || !Number.isFinite(brightness) || brightness < 0 || brightness > 255)
+                    return
+                if (!edgePanel.sampleKnown) {
+                    edgePanel.lightBackground = brightness >= 128
+                    edgePanel.sampleKnown = true
+                } else if (brightness >= 142) {
+                    edgePanel.lightBackground = true
+                } else if (brightness <= 114) {
+                    edgePanel.lightBackground = false
+                }
+            }
+        }
+
         Rectangle {
             anchors.horizontalCenter: parent.horizontalCenter
             y: 1
             width: 26
             height: 2
-            radius: 1
-            color: "#888891"
-            opacity: edgeHover.hovered ? 0.76 : 0.44
+            radius: height / 2
+            property real hoverAmount: edgeHover.hovered ? 1 : 0
+            color: edgePanel.lightBackground ? "#303035" : "#e1e1e5"
+            opacity: 0.48 + 0.28 * hoverAmount
+            antialiasing: true
 
-            Behavior on opacity { NumberAnimation { duration: 140 } }
+            Behavior on hoverAmount { NumberAnimation { duration: 140 } }
+            Behavior on color { ColorAnimation { duration: 170 } }
         }
 
         Rectangle {
@@ -1105,11 +1459,12 @@ ShellRoot {
         id: panel
 
         anchors.top: true
-        implicitWidth: Math.ceil(Math.max(336, pill.settingsWidth + 15, pill.appWidthLimit + 15))
-        implicitHeight: Math.ceil(Math.max(224, pill.settingsHeight + 12 + root.microphoneFooterHeight))
+        implicitWidth: Math.ceil(Math.max(root.homeWidth + 2 * (homeFace.appFolder.sideGap + homeFace.appFolder.railWidth + 4),
+            pill.settingsWidth + 15, pill.alarmEditorWidth + 15, pill.appWidthLimit + 15))
+        implicitHeight: Math.ceil(Math.max(224, Math.max(pill.settingsHeight, pill.alarmEditorHeight) + 12 + root.microphoneFooterHeight))
             + completionOutline.gutter
         screen: root.islandTargetScreen
-        visible: !root.welcomeOpen && root.islandTargetScreen !== null && pill.presentation > 0
+        visible: (!root.welcomeOpen || alarmClock.ringing) && root.islandTargetScreen !== null && pill.presentation > 0
         margins.top: root.islandTop - completionOutline.gutter
         color: "transparent"
         exclusionMode: ExclusionMode.Ignore
@@ -1120,6 +1475,11 @@ ShellRoot {
 
         mask: Region {
             item: appNotifications.active || (root.islandInteractive && !root.showingIslandNotice) ? pill : null
+            Region {
+                item: homeFace.appFolder.opened && homeFace.appFolder.launchVisible
+                    ? homeFace.appFolder.launchArea : null
+            }
+
         }
 
         HyprlandFocusGrab {
@@ -1137,49 +1497,91 @@ ShellRoot {
             property real presentation: root.islandInteractive || root.savedVisible || savedProgress > 0
                 || root.showingIslandNotice || trackPreviewTimer.running || trackPreviewProgress > 0 ? 1 : 0
             property real progress: root.expanded ? 1 : 0
-            property real focusNoticeProgress: root.focusNoticeVisible ? 1 : 0
-            property real batteryNoticeProgress: batteryNoticeTimer.running ? 1 : 0
+            property real focusNoticeProgress: root.focusNoticeVisible && !alarmClock.ringing ? 1 : 0
+            property real batteryNoticeProgress: batteryNoticeTimer.running && !alarmClock.ringing ? 1 : 0
             readonly property real appWidthLimit: Math.max(0, Math.min(560, (panel.screen?.width ?? 584) - 24))
-            readonly property real appCompactWidth: Math.min(304, appWidthLimit)
+            readonly property var systemNoticeEvent: appNotifications.current?.systemNotice ?? null
+            readonly property real appCompactWidth: Math.min(264, appWidthLimit)
             readonly property real appDetailWidth: Math.min(appWidthLimit,
-                Math.max(appCompactWidth, Math.ceil(appMessageMeasure.advanceWidth) + appNoticeHeading.x + 24))
+                Math.max(appCompactWidth, systemNotice.detailWidth))
             readonly property real appCompactHeight: 54
             readonly property real appHeightLimit: Math.max(appCompactHeight,
                 Math.min(168, Math.floor((panel.screen?.height ?? 720) * 0.28)))
-            readonly property real appDetailHeight: Math.min(appHeightLimit,
-                Math.max(appCompactHeight, appFullMessage.implicitHeight + 46))
+            readonly property real appDetailHeight: Math.min(appHeightLimit, systemNotice.detailHeight)
             property real appDetailProgress: appNoticeProgress >= 0.9
                 && appNotifications.held && appNotifications.current?.message ? 1 : 0
-            property real appNoticeProgress: appNotifications.active ? 1 : 0
-            property real controlNoticeProgress: controlNoticeTimer.running ? 1 : 0
-            property real trackPreviewProgress: trackPreviewTimer.running ? 1 : 0
-            property real clockProgress: root.selectedTab === "clock" || !root.expanded ? 1 : 0
+            property real appNoticeProgress: appNotifications.active && !alarmClock.ringing ? 1 : 0
+            property real controlNoticeProgress: controlNoticeTimer.running && !alarmClock.ringing ? 1 : 0
+            property real trackPreviewProgress: trackPreviewTimer.running && !alarmClock.ringing ? 1 : 0
+            readonly property real clockProgress: tabsBlend.weights[0]
+            readonly property real mediaProgress: tabsBlend.weights[1]
+            readonly property real focusProgress: tabsBlend.weights[2]
+            readonly property real todoProgress: tabsBlend.weights[3]
+            readonly property real settingsProgress: tabsBlend.weights[4]
+            readonly property real sharedTabSize: clockProgress + mediaProgress + focusProgress + todoProgress
+            readonly property real mediaContentOffset: 14 * tabsBlend.offset(1)
             property real spotifyProgress: root.spotifyViewOpen && root.selectedTab === "media" ? 1 : 0
-            property real mediaProgress: root.selectedTab === "media" ? 1 : 0
             property real sourceProgress: root.mediaSourcesOpen ? 1 : 0
-            property real focusProgress: root.selectedTab === "focus" ? 1 : 0
-            property real todoProgress: root.selectedTab === "todo" ? 1 : 0
-            property real settingsProgress: root.settingsOpen ? 1 : 0
+            property real musicIdleProgress: root.musicIdle ? 1 : 0
+            readonly property real mediaTabOpacity: mediaProgress * textProgress
+            readonly property real mediaMainOpacity: mediaTabOpacity * (1 - spotifyProgress) * (1 - sourceProgress)
+
+            Ui.TabBlend {
+                id: tabsBlend
+                count: root.availableTabs.length
+                destination: root.availableTabs.indexOf(root.selectedTab)
+                animated: pill.textProgress > 0
+            }
+
+            onMediaProgressChanged: {
+                if (mediaProgress === 0 && root.selectedTab !== "media")
+                    root.clearSpotifySelection()
+            }
+
+            onSettingsProgressChanged: {
+                if (settingsProgress === 0 && !root.settingsOpen)
+                    settingsPage.closeQuickApps()
+            }
+
             property bool settingsReachedTopInGesture: false
             property int tabScrollDirection: 0
+            property bool scrollingList: false
             property real tabScrollRemaining: tabScrollStart
             readonly property real tabScrollStart: 8
             readonly property real tabScrollStep: 42
-            property real savedProgress: root.savedVisible ? 1 : 0
+            property real savedProgress: root.savedVisible && !alarmClock.ringing ? 1 : 0
             property real clockPresence: root.islandInteractive ? 1 : 0
             property real microphonePresence: microphone.active ? 1 : 0
             readonly property real settingsWidth: Math.min(460, (panel.screen?.width ?? 484) - 24)
             readonly property real settingsHeight: Math.min(436, (panel.screen?.height ?? 506) - 44
                 - root.microphoneFooterHeight)
-            readonly property real spotifyWidth: Math.min(276, settingsWidth)
-            property real spotifyHeight: Math.min(spotifyPanel.preferredHeight, settingsHeight)
+            readonly property real alarmEditorWidth: Math.min(432, (panel.screen?.width ?? 456) - 24)
+            readonly property real alarmEditorHeight: Math.min(360, (panel.screen?.height ?? 430) - 44
+                - root.microphoneFooterHeight)
+            property real alarmEditorProgress: root.alarmEditorOpen ? 1 : 0
+            readonly property real alarmRingWidth: 272
+            readonly property real alarmRingHeight: 88
+            property real alarmRingProgress: alarmClock.ringing ? 1 : 0
+            readonly property real alarmRingSizeMix: alarmClock.ringing && progress < 0.98 ? 1 : alarmRingProgress
+            readonly property real expandedPanelWidth: root.expandedWidth
+                + (root.homeWidth - root.expandedWidth) * sharedTabSize
+                + (alarmEditorWidth - root.homeWidth) * alarmEditorProgress * focusProgress
+                + (settingsWidth - root.expandedWidth) * settingsProgress
+            readonly property real expandedPanelHeight: root.expandedHeight
+                + (root.homeHeight - root.expandedHeight) * sharedTabSize
+                + (alarmEditorHeight - root.homeHeight) * alarmEditorProgress * focusProgress
+                + (settingsHeight - root.expandedHeight) * settingsProgress
+
+            Behavior on alarmEditorProgress {
+                NumberAnimation { duration: 280; easing.type: Easing.InOutCubic }
+            }
+            Behavior on alarmRingProgress {
+                NumberAnimation { duration: 240; easing.type: Easing.InOutCubic }
+            }
             readonly property real textProgress: {
                 const fraction = Math.max(0, Math.min(1, progress))
                 return fraction * fraction * (3 - 2 * fraction)
             }
-            readonly property real mediaVisibility: Math.min(1, 2 * textProgress)
-            readonly property real clockVisibility: root.selectedTab === "media" && !root.expanded
-                ? clockProgress * (1 - mediaVisibility) : clockProgress
             readonly property real motion: Math.max(0, 4 * progress * (1 - progress))
             readonly property real batteryLayoutProgress: batteryNoticeProgress * (1 - focusNoticeProgress)
             readonly property real controlLayoutProgress: controlNoticeProgress
@@ -1204,11 +1606,6 @@ ShellRoot {
             readonly property real microphoneFooter: root.microphoneFooterHeight * microphonePresence
                 * Math.min(1, layoutProgress)
 
-            function tabOpacity(position: real): real {
-                // Fade the old labels before showing the new ones.
-                return root.expanded ? Math.max(0, 2 * position - 1) : position
-            }
-
             function popupContent(position: real): real {
                 const reveal = Math.max(0, Math.min(1, (position - 0.22) / 0.56))
                 return reveal * reveal * (3 - 2 * reveal)
@@ -1217,20 +1614,19 @@ ShellRoot {
             anchors.horizontalCenter: parent.horizontalCenter
             y: completionOutline.gutter + root.restingOffset * (1 - layoutProgress)
                 - 10 * popupSeed * popupRemaining
-            width: root.restingWidth + (root.expandedWidth - root.restingWidth
-                + (settingsWidth - root.expandedWidth) * settingsProgress
-                + (spotifyWidth - root.expandedWidth) * spotifyProgress * (1 - settingsProgress)) * layoutProgress
+            width: root.restingWidth + (expandedPanelWidth - root.restingWidth
+                + (alarmRingWidth - expandedPanelWidth) * alarmRingSizeMix) * layoutProgress
                 + popupWidthMix * (
                     (Math.max(172, completionBadge.implicitWidth + 12) - root.restingWidth) * focusNoticeProgress
                     + (Math.max(root.restingWidth, batteryBadge.implicitWidth + 52) - root.restingWidth) * batteryLayoutProgress
                     + (appCompactWidth + (appDetailWidth - appCompactWidth) * appDetailProgress
                         - root.restingWidth) * appLayoutProgress
+                    + (controlNotice.targetWidth - root.restingWidth) * controlLayoutProgress
                     + (trackPreview.targetWidth - root.restingWidth) * trackLayoutProgress
                     + 12 * savedLayoutProgress)
                 - 132 * popupSeed * (1 - popupSpread)
-            height: root.restingHeight + (root.expandedHeight - root.restingHeight
-                + (settingsHeight - root.expandedHeight) * settingsProgress
-                + (spotifyHeight - root.expandedHeight) * spotifyProgress * (1 - settingsProgress)) * layoutProgress
+            height: root.restingHeight + (expandedPanelHeight - root.restingHeight
+                + (alarmRingHeight - expandedPanelHeight) * alarmRingSizeMix) * layoutProgress
                 + (appCompactHeight - root.restingHeight
                     + (appDetailHeight - appCompactHeight) * appDetailProgress) * appLayoutProgress
                 + 10 * (trackLayoutProgress + batteryLayoutProgress)
@@ -1253,8 +1649,7 @@ ShellRoot {
             Behavior on progress {
                 NumberAnimation {
                     duration: 360
-                    easing.type: root.expanded ? Easing.OutBack : Easing.OutCubic
-                    easing.overshoot: 0.63
+                    easing.type: Easing.OutCubic
                 }
             }
 
@@ -1263,24 +1658,13 @@ ShellRoot {
                     return
 
                 root.spotifyViewOpen = false
-                spotifyPanel.editingFavorite = false
-                if (root.selectedTab === "media")
-                    root.selectedTab = "clock"
-            }
-
-            Behavior on clockProgress {
-                NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+                root.mediaSourcesOpen = false
+                root.clearSpotifySelection()
+                spotifyPanel.finishPin()
+                root.selectedTab = root.hasFocusSession ? "focus" : "clock"
             }
 
             Behavior on spotifyProgress {
-                NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
-            }
-
-            Behavior on spotifyHeight {
-                NumberAnimation { duration: 220; easing.type: Easing.OutCubic }
-            }
-
-            Behavior on mediaProgress {
                 NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
             }
 
@@ -1288,12 +1672,8 @@ ShellRoot {
                 NumberAnimation { duration: 170; easing.type: Easing.OutCubic }
             }
 
-            Behavior on focusProgress {
-                NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
-            }
-
-            Behavior on todoProgress {
-                NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
+            Behavior on musicIdleProgress {
+                NumberAnimation { duration: 170; easing.type: Easing.InOutSine }
             }
 
             Ui.NoticeAnimation on focusNoticeProgress {}
@@ -1307,20 +1687,17 @@ ShellRoot {
                 NumberAnimation { duration: 230; easing.type: Easing.InOutCubic }
             }
 
-            Behavior on settingsProgress {
-                NumberAnimation { duration: 240; easing.type: Easing.OutCubic }
-            }
-
             Behavior on clockPresence {
                 NumberAnimation { duration: 110; easing.type: Easing.OutCubic }
             }
 
-            function scrollWheel(delta: real, phase: int): void {
+            function scrollWheel(delta: real, phase: int, position: point): void {
                 if (phase === Qt.ScrollBegin || phase === Qt.ScrollEnd) {
                     wheelGesture.stop()
                     tabScrollDirection = 0
+                    scrollingList = false
                 }
-                if (delta === 0)
+                if (delta === 0 || phase === Qt.ScrollEnd)
                     return
 
                 if (!root.expanded) {
@@ -1331,16 +1708,30 @@ ShellRoot {
                 }
 
                 const fresh = !wheelGesture.running && phase !== Qt.ScrollMomentum
-                if (fresh)
+                if (fresh) {
                     tabScrollDirection = 0
+                    scrollingList = false
+                }
                 wheelGesture.restart()
 
-                if (root.selectedTab === "todo" && todoPage.scrollBy(-delta)) {
-                    tabScrollDirection = 0
-                    return
+                const listPage = root.selectedTab === "todo" ? todoPage
+                    : root.selectedTab === "focus" && focusPage.alarmMode ? focusPage : null
+                if (listPage) {
+                    const overList = listPage.containsScrollPoint(listPage.mapFromItem(pill, position))
+                    if (overList || (scrollingList && phase !== Qt.NoScrollPhase)) {
+                        scrollingList = true
+                        listPage.scrollBy(-delta)
+                        tabScrollDirection = 0
+                        return
+                    }
+                    scrollingList = false
                 }
 
                 if (root.settingsOpen) {
+                    if (settingsPage.quickAppsOpen) {
+                        settingsPage.scrollBy(-2 * delta)
+                        return
+                    }
                     if (delta < 0 || !settingsPage.atTop) {
                         settingsPage.scrollBy(-2 * delta)
                         settingsReachedTopInGesture = delta > 0 && settingsPage.atTop
@@ -1377,18 +1768,21 @@ ShellRoot {
             }
 
             WheelHandler {
-                enabled: (root.expanded || expandDelay.running) && root.islandInteractive
+                id: tabWheel
+
+                enabled: !alarmClock.ringing && !root.alarmEditorOpen && (root.expanded || expandDelay.running) && root.islandInteractive
                     && !root.spotifyOnTab && !root.mediaSourcesOpen && !root.showingIslandNotice
                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                 target: null
 
                 onWheel: event => pill.scrollWheel(event.pixelDelta.y || event.angleDelta.y * pill.tabScrollStep / 120,
-                    event.phase)
+                    event.phase, tabWheel.point.position)
             }
 
             Timer {
                 id: wheelGesture
                 interval: 175
+                onTriggered: pill.scrollingList = false
             }
 
             HoverHandler {
@@ -1418,55 +1812,95 @@ ShellRoot {
                 }
             }
 
+            Connections {
+                target: homeFace.appFolder
+                function onLaunchHoveredChanged() {
+                    if (homeFace.appFolder.launchHovered) {
+                        collapseDelay.stop()
+                        edgeClose.stop()
+                    } else if (root.expanded && !bodyHover.hovered && !edgeHover.hovered) {
+                        if (root.windowBehind)
+                            edgeClose.restart()
+                        else
+                            collapseDelay.restart()
+                    }
+                }
+            }
+
             Timer {
                 id: expandDelay
                 interval: 75
-                onTriggered: root.expanded = true
+                onTriggered: if (bodyHover.hovered && root.islandInteractive && !root.showingIslandNotice)
+                    root.expanded = true
             }
 
             Timer {
                 id: collapseDelay
                 interval: root.settingsOpen ? 360 : 160
-                onTriggered: root.expanded = false
+                onTriggered: if (!alarmClock.ringing && !root.alarmEditorOpen && !root.showingIslandNotice
+                        && !bodyHover.hovered && !edgeHover.hovered && !homeFace.appFolder.launchHovered)
+                    root.expanded = false
             }
 
             Ui.IslandSurface {
                 anchors.fill: parent
-                panelOpacity: preferences.backgroundOpacity / 100
+                panelOpacity: root.effectiveBackgroundOpacity
                 cornerRadius: pill.radius
                 expansion: pill.textProgress
                 motion: pill.motion
+                idleTint: (1 - pill.popupProgress)
+                    * (preferences.homeThemeMode === "amoled" ? 1 : 1 - pill.textProgress)
+                idleTheme: root.idleHomeTheme
             }
 
             Item {
                 anchors.fill: parent
                 anchors.bottomMargin: pill.microphoneFooter
-                clip: true
+                clip: !homeFace.appFolder.launchVisible
                 opacity: 1 - pill.noticeProgress
                 visible: opacity > 0
 
+                // Keep the charcoal surface steady as the content crossfades.
+                Rectangle {
+                    anchors.fill: parent
+                    radius: pill.radius
+                    color: Qt.rgba(0.075, 0.070, 0.067, root.effectiveBackgroundOpacity)
+                    opacity: (pill.focusProgress + pill.mediaProgress + pill.todoProgress + pill.settingsProgress) * pill.textProgress
+                    visible: opacity > 0
+                }
+
                 Item {
-                    x: -42 * (1 - pill.clockProgress)
                     width: parent.width
                     height: parent.height
-                    opacity: pill.tabOpacity(pill.clockVisibility) * (1 - pill.savedProgress) * pill.clockPresence
+                    opacity: (1 - pill.savedProgress) * pill.clockPresence
                         * (1 - Math.min(1, pill.trackPreviewProgress / 0.46))
                     visible: opacity > 0
 
                     Ui.HomeFace {
+                        id: homeFace
+                        contentOffset: -14 * (1 - pill.clockProgress)
+                        folderEnabled: root.expanded && root.selectedTab === "clock" && !root.showingIslandNotice
+                        quickApps: root.homeApps
+                        cpuTemperature: cpu.celsius
+                        homeTheme: root.expandedHomeTheme
+                        surfaceRadius: Math.min(pill.radius, width / 2, height / 2)
+                        weatherCondition: weather.condition
+                        weatherCode: weather.code
+                        weatherDaylight: weather.daylight
                         anchors.fill: parent
                         fontFamily: root.fontFamily
                         compactFontFamily: compactClockFont.status === FontLoader.Ready ? "Inter" : root.fontFamily
-                        compactTime: focus.inSession ? focus.countdown : clock.digits
+                        compactTime: focus.inSession ? focus.displayTime : clock.digits
                         compactCountdown: focus.inSession
                         compactColor: !focus.inSession ? "#f3f3f7"
                             : focus.phase === "paused" ? "#aaa6b3"
-                            : focus.mode === "break" ? "#c4e7d9" : "#ded6f6"
+                            : "#ded6f6"
                         time: clock.digits
                         dayPeriod: clock.use24Hour ? "" : clock.dayPeriod
                         date: clock.dateLabel
                         expansion: pill.textProgress
-                        panelOpacity: preferences.backgroundOpacity / 100
+                        detailsOpacity: pill.clockProgress
+                        panelOpacity: root.effectiveBackgroundOpacity
                         savedProgress: pill.savedProgress
                         showDate: preferences.showDate
                         showWeather: preferences.showWeather
@@ -1475,6 +1909,8 @@ ShellRoot {
                         showBattery: root.showBattery
                         batteryLevel: root.batteryLevel
                         batteryStatus: root.batteryStatus
+                        batteryPluggedIn: root.batteryPluggedIn
+                        batteryCharging: root.batteryCharging
                     }
                 }
 
@@ -1486,6 +1922,8 @@ ShellRoot {
                         * (1 - pill.textProgress) * (1 - pill.savedProgress)
                     visible: opacity > 0
                     reveal: Math.max(0, (pill.trackPreviewProgress - 0.40) / 0.60)
+                    introReady: trackPreviewTimer.running && pill.trackLayoutProgress >= 0.78
+                        && pill.opacity >= 0.9
                     title: root.previewTrackDetails?.title ?? ""
                     trackKey: root.previewTrackDetails?.key ?? ""
                     artwork: trackPreviewTimer.running || pill.trackPreviewProgress > 0
@@ -1493,74 +1931,114 @@ ShellRoot {
                     fontFamily: root.fontFamily
                     accent: root.previewPlayer === root.mediaPlayer ? mediaPage.accent : "#b6accd"
                     cornerRadius: pill.radius
-                    backgroundOpacity: preferences.backgroundOpacity / 100
+                    backgroundOpacity: root.effectiveBackgroundOpacity
                 }
 
                 Pages.MediaPage {
                     id: mediaPage
 
-                    x: 42 * (1 - pill.mediaProgress) * (1 - 2 * Math.max(pill.focusProgress, pill.settingsProgress))
+                    x: pill.mediaContentOffset
                     width: parent.width
                     height: parent.height
-                    opacity: pill.tabOpacity(pill.mediaProgress) * (1 - Math.max(pill.spotifyProgress, pill.sourceProgress)) * pill.mediaVisibility
-                    visible: (!!root.mediaPlayer || root.lastSpotifyOpen) && opacity > 0
-                    enabled: visible && root.selectedTab === "media" && root.expanded
+                    opacity: pill.mediaMainOpacity * (1 - pill.musicIdleProgress)
+                    visible: opacity > 0
+                    enabled: !root.musicIdle && visible && root.selectedTab === "media" && root.expanded
                         && !root.spotifyOnTab && !root.mediaSourcesOpen
-                    player: root.mediaPlayer ?? (root.lastSpotifyOpen ? desktopSpotify.player : null)
-                    volumeService: root.selectedMediaVolume
-                    rememberedTrack: (player ? player === desktopSpotify.player : root.lastSpotifyOpen)
-                        ? desktopSpotify.lastTrack : null
-                    preferRememberedTrack: player === desktopSpotify.player && desktopSpotify.adPlaying
-                    emptyTitle: desktopSpotify.player ? "Spotify" : "Open Spotify to play"
-                    canReplay: root.lastSpotifyOpen && player === desktopSpotify.player && !!rememberedTrack?.uri
-                        && (!player || !player.trackTitle || (!player.isPlaying && !player.canTogglePlaying))
-                    playbackHint: preferRememberedTrack ? "Spotify ad playing"
-                        : root.lastSpotifyOpen && !player ? (desktopSpotify.pendingReplay
-                            ? "Starting Spotify… · Tap to cancel" : desktopSpotify.launchError || "Tap Play to resume") : ""
-                    onReplayRequested: desktopSpotify.requestReplay(rememberedTrack.uri)
+                    player: root.spotifyStandbyTrack ? null
+                        : root.showSpotifyLibraryPlayback ? desktopSpotify.player : root.mediaPlayer
+                    volumeService: player && player === root.mediaPlayer ? root.selectedMediaVolume : null
+                    advertisement: !!player && player === desktopSpotify.player && desktopSpotify.adPlaying
+                    rememberedTrack: advertisement ? null : root.spotifyStandbyTrack
+                        ?? (root.retainSpotifyPlayback || (player && player === desktopSpotify.player)
+                            ? desktopSpotify.lastTrack : null)
+                    emptyTitle: root.showSpotifyLibraryPlayback || desktopSpotify.player ? "Spotify" : "Open Spotify to play"
+                    canReplay: !!root.spotifyStandbyTrack || (root.retainSpotifyPlayback && !player
+                        && !!desktopSpotify.lastTrack && !root.showSpotifyLibraryPlayback)
+                    keepPausedControls: root.spotifyPauseGraceActive
+                        && (root.retainSpotifyPlayback || (!!player && player === desktopSpotify.player))
+                    playbackStalled: !!player && player === desktopSpotify.player && desktopSpotify.adStalled
+                    retryingPlayback: !!player && player === desktopSpotify.player && desktopSpotify.adRecoveryPending
+                    playbackHint: advertisement ? (retryingPlayback ? "Resuming Spotify…"
+                        : playbackStalled ? "Playback stalled · Tap to retry"
+                        : player?.isPlaying ? "Spotify ad playing" : "Spotify ad paused")
+                        : canReplay ? (desktopSpotify.pendingReplay
+                            ? "Starting Spotify… · Tap to cancel" : desktopSpotify.launchError)
+                        : root.showSpotifyLibraryPlayback ? desktopSpotify.favoriteStatus || "Starting Spotify…" : ""
+                    onReplayRequested: root.playSpotifyStandby()
+                    onRecoverPlaybackRequested: desktopSpotify.recoverStalledAd()
                     fontFamily: root.fontFamily
-                    backgroundOpacity: preferences.backgroundOpacity / 100
+                    backgroundOpacity: root.effectiveBackgroundOpacity
                     backdropOffset: -x
                     cornerRadius: pill.radius
+                    shortcutTextInset: libraryShortcut.visible ? width + x - libraryShortcut.x + 6
+                        : sourceShortcut.visible ? width + x - sourceShortcut.x + 6 : 0
                     shortcutHovered: !!root.mediaPlayer && (spotifyHover.hovered || sourceHover.hovered)
                 }
 
+                Ui.FlowMusicIdle {
+                    id: flowMusicIdle
+                    contentOffset: pill.mediaContentOffset
+                    anchors.fill: parent
+                    radius: pill.radius
+                    panelOpacity: 0
+                    opacity: pill.mediaMainOpacity * pill.musicIdleProgress
+                    visible: opacity > 0
+                    enabled: root.musicIdle && visible && root.expanded && root.selectedTab === "media"
+                        && root.displayPreferencesLoaded && !root.spotifyOnTab && !root.mediaSourcesOpen
+                    onOpenRequested: root.tapSpotifyShortcut()
+                }
+
                 Rectangle {
-                    readonly property bool compactShortcut: !!root.mediaPlayer || root.lastSpotifyOpen
-                    x: compactShortcut
-                        ? (root.hasMediaSourceChoices ? sourceShortcut.x - width - 7 : mediaPage.x + parent.width - width - 19)
-                        : mediaPage.x + (parent.width - width) / 2
-                    y: compactShortcut ? 12 : (parent.height - height) / 2
-                    width: compactShortcut ? 22 : 44
+                    id: libraryShortcut
+
+                    x: root.hasMediaSourceChoices
+                        ? sourceShortcut.x - width - 6 : mediaPage.x + parent.width - width - 15
+                    y: 10
+                    width: 32
                     height: width
-                    radius: width / 2
-                    color: spotifyHover.hovered ? "#a39db3" : "#73727d"
-                    opacity: pill.tabOpacity(pill.mediaProgress) * (1 - Math.max(pill.spotifyProgress, pill.sourceProgress)) * pill.mediaVisibility
-                        * (compactShortcut ? mediaPage.reveal : 1)
-                    visible: opacity > 0 && (root.mediaPlayer
-                        ? root.mediaPlayer === desktopSpotify.player && (mediaPage.playing || root.lastSpotifyOpen)
-                        : true)
+                    radius: 10
+                    color: spotifyTap.pressed ? "#57302f35" : spotifyHover.hovered ? "#38ffffff" : "#21ffffff"
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                    opacity: mediaPage.opacity * mediaPage.reveal
+                    visible: opacity > 0 && (!!root.spotifyStandbyTrack
+                        || (root.mediaPlayer === desktopSpotify.player && mediaPage.playing))
                     enabled: visible && opacity > 0.25 && root.expanded && root.selectedTab === "media"
                         && !root.spotifyOnTab && !root.mediaSourcesOpen
                     Accessible.role: Accessible.Button
-                    Accessible.name: compactShortcut || !desktopSpotify.lastTrack?.uri ? "Open Spotify library" : "Open Spotify player"
-                    Accessible.onPressAction: root.tapSpotifyShortcut()
+                    Accessible.name: "Open Spotify library"
+                    Accessible.onPressAction: root.spotifyViewOpen = true
 
                     HoverHandler { id: spotifyHover; cursorShape: Qt.PointingHandCursor }
-                    TapHandler { onTapped: root.tapSpotifyShortcut() }
+                    TapHandler {
+                        id: spotifyTap
+                        onTapped: root.spotifyViewOpen = true
+                    }
 
                     Shape {
+                        id: headphonesGlyph
+
                         anchors.centerIn: parent
-                        width: 44
-                        height: 44
-                        scale: parent.width / width
+                        width: 22
+                        height: width
+                        preferredRendererType: Shape.CurveRenderer
+                        readonly property color ink: spotifyHover.hovered ? "#ffffff" : "#e9e6ef"
+
                         ShapePath {
                             fillColor: "transparent"
-                            strokeColor: "#141419"
-                            strokeWidth: 2.8
+                            strokeColor: headphonesGlyph.ink
+                            strokeWidth: 1.65
                             capStyle: ShapePath.RoundCap
+                            joinStyle: ShapePath.RoundJoin
                             PathSvg {
-                                path: "M10 17 C18 13 27 14 34 19 M12 23 C18.5 20 26 21 32 25 M14 29 C19.5 27 25 28 29 31"
+                                path: "M3.75 14 V10.5 A7.25 7.25 0 0 1 18.25 10.5 V14"
+                            }
+                        }
+
+                        ShapePath {
+                            fillColor: headphonesGlyph.ink
+                            strokeColor: "transparent"
+                            PathSvg {
+                                path: "M5 11.75 A2.5 2.5 0 0 1 7.5 14.25 V16.5 A2.5 2.5 0 0 1 2.5 16.5 V14.25 A2.5 2.5 0 0 1 5 11.75 Z M17 11.75 A2.5 2.5 0 0 1 19.5 14.25 V16.5 A2.5 2.5 0 0 1 14.5 16.5 V14.25 A2.5 2.5 0 0 1 17 11.75 Z"
                             }
                         }
                     }
@@ -1577,8 +2055,8 @@ ShellRoot {
                     radius: 8
                     color: sourceHover.hovered ? "#34303d" : root.mediaSourcesOpen ? "#292531" : "#232129"
                     opacity: Math.max(mediaPage.opacity * mediaPage.reveal,
-                        pill.sourceProgress * pill.tabOpacity(pill.mediaProgress) * pill.mediaVisibility)
-                    visible: root.hasMediaSourceChoices && opacity > 0
+                        pill.mediaTabOpacity * (1 - pill.spotifyProgress) * pill.sourceProgress)
+                    visible: !root.musicIdle && root.hasMediaSourceChoices && opacity > 0
                     enabled: visible && opacity > 0.25 && root.expanded
                         && root.selectedTab === "media" && !root.spotifyOnTab
                     Accessible.role: Accessible.Button
@@ -1592,6 +2070,7 @@ ShellRoot {
                         anchors.centerIn: parent
                         width: 16
                         height: 16
+                        preferredRendererType: Shape.CurveRenderer
                         ShapePath {
                             fillColor: "transparent"
                             strokeColor: "#d7d0e4"
@@ -1605,13 +2084,13 @@ ShellRoot {
 
                 Pages.MediaSourcePicker {
                     anchors.fill: parent
-                    opacity: pill.tabOpacity(pill.mediaProgress) * pill.mediaVisibility * pill.sourceProgress
+                    opacity: pill.mediaTabOpacity * (1 - pill.spotifyProgress) * pill.sourceProgress
                     visible: opacity > 0
                     enabled: root.mediaSourcesOpen && root.expanded && root.selectedTab === "media"
                     sources: root.mediaSourceChoices
                     selectedName: root.mediaPlayer?.dbusName ?? ""
                     selectedToken: root.selectedMediaVolume?.targetToken ?? ""
-                    fontFamily: root.fontFamily
+                    fontFamily: compactClockFont.status === FontLoader.Ready ? compactClockFont.name : root.fontFamily
                     onSourceSelected: (name, token) => root.chooseMediaSource(name, token)
                 }
 
@@ -1621,18 +2100,22 @@ ShellRoot {
                     anchors.fill: parent
                     fontFamily: root.fontFamily
                     favorites: preferences.spotifyFavorites
+                    playlistLimit: root.spotifyPlaylistLimit
                     favoriteStatus: desktopSpotify.favoriteStatus
                     artwork: desktopSpotify.artwork
-                    opacity: Math.max(0, (pill.spotifyProgress - 0.25) / 0.75)
-                        * pill.tabOpacity(pill.mediaProgress) * pill.mediaVisibility
+                    opacity: pill.mediaTabOpacity * pill.spotifyProgress
                     visible: opacity > 0
                     enabled: root.spotifyOnTab
-                    onFavoritePinRequested: (name, link) => root.pinSpotifyFavorite(name, link)
+                    pinningFavorite: !!desktopSpotify.pendingPlaylistUri
+                    onFavoritePinRequested: link => root.pinSpotifyFavorite(link)
+                    onFavoritePinCancelled: desktopSpotify.pendingPlaylistUri = ""
                     onFavoritePlayRequested: uri => {
+                        root.spotifyStandbyTrack = null
                         root.mediaSourceName = ""
                         root.mediaVideoToken = ""
-                        root.desktopSpotifySelected = true
+                        root.beginIslandSpotifyPlayback()
                         desktopSpotify.playLibraryItem(uri)
+                        root.spotifyViewOpen = false
                     }
                     onFavoriteRemoveRequested: uri => {
                         preferences.spotifyFavorites = preferences.spotifyFavorites.filter(entry => entry.uri !== uri)
@@ -1642,48 +2125,54 @@ ShellRoot {
                 }
 
                 Pages.FocusPage {
-                    x: 42 * (1 - pill.focusProgress) * (1 - 2 * Math.max(pill.todoProgress, pill.settingsProgress))
+                    id: focusPage
+                    x: 14 * tabsBlend.offset(2)
                     width: parent.width
                     height: parent.height
-                    opacity: pill.tabOpacity(pill.focusProgress) * pill.textProgress
+                    opacity: pill.focusProgress * pill.textProgress
                     visible: opacity > 0
                     enabled: root.selectedTab === "focus" && root.expanded && pill.textProgress > 0.8
                     session: focus
-                    fontFamily: root.fontFamily
+                    alarm: alarmClock
+                    use24Hour: clock.use24Hour
+                    fontFamily: compactClockFont.status === FontLoader.Ready ? compactClockFont.name : root.fontFamily
+                    panelOpacity: 0
                 }
 
                 Pages.TasksPage {
                     id: todoPage
 
-                    x: 42 * (1 - pill.todoProgress) * (1 - 2 * pill.settingsProgress)
+                    x: 24 * tabsBlend.offset(3)
                     width: parent.width
                     height: parent.height
-                    opacity: pill.tabOpacity(pill.todoProgress) * pill.textProgress
+                    opacity: pill.todoProgress * pill.textProgress
                     visible: opacity > 0
                     enabled: root.selectedTab === "todo" && root.expanded && !root.showingIslandNotice
                         && pill.textProgress > 0.8
-                    fontFamily: root.fontFamily
+                    fontFamily: compactClockFont.status === FontLoader.Ready ? compactClockFont.name : root.fontFamily
+
                 }
 
                 Pages.SettingsPage {
                     id: settingsPage
 
-                    x: 42 * (1 - pill.settingsProgress)
+                    x: 24 * tabsBlend.offset(4)
                     width: parent.width
                     height: parent.height
-                    opacity: pill.tabOpacity(pill.settingsProgress)
+                    opacity: pill.settingsProgress * pill.textProgress
                     visible: opacity > 0
-                    enabled: root.settingsOpen && root.displayPreferencesLoaded
-                    fontFamily: root.fontFamily
+                    enabled: root.settingsOpen && root.expanded && root.displayPreferencesLoaded
+                    fontFamily: compactClockFont.status === FontLoader.Ready ? compactClockFont.name : root.fontFamily
                     showDate: preferences.showDate
                     showWeather: preferences.showWeather
                     showBattery: preferences.showBattery
                     batteryAlertThreshold: preferences.batteryAlertThreshold
                     focusMinutes: preferences.focusMinutes
-                    breakMinutes: preferences.breakMinutes
                     focusChimeEnabled: preferences.focusChimeEnabled
                     maxSessionMinutes: root.maxSessionMinutes
                     backgroundOpacity: preferences.backgroundOpacity
+                    effectiveBackgroundOpacity: root.effectiveBackgroundOpacity
+                    homeThemeMode: preferences.homeThemeMode
                     clockFormat: preferences.timeFormat
                     temperatureUnit: preferences.temperatureUnit
                     currentCity: weather.location?.city || ""
@@ -1698,6 +2187,12 @@ ShellRoot {
                     startupEnabled: loginStartup.enabledAtLogin
                     startupBusy: loginStartup.busy || !loginStartup.ready
                     startupError: loginStartup.error
+                    quickAppsAvailable: true
+                    selectedQuickApps: root.selectedQuickApps
+                    quickAppCatalog: root.quickAppCatalog
+                    quickAppLimit: root.quickAppLimit
+                    onQuickAppAdded: id => root.addQuickApp(id)
+                    onQuickAppRemoved: id => root.removeQuickApp(id)
 
                     onStartupToggled: enabled => loginStartup.setEnabled(enabled)
                     onNotificationsToggled: enabled => {
@@ -1708,6 +2203,10 @@ ShellRoot {
                     onCitySelected: place => root.selectWeatherCity(place)
                     onCitySearchEdited: root.citySaveFailed = false
 
+                    onHomeThemeModeSelected: mode => {
+                        preferences.homeThemeMode = mode
+                        root.saveDisplayPreferences()
+                    }
                     onBackgroundOpacityMoved: percent => {
                         preferences.backgroundOpacity = percent
                         opacitySaveDelay.restart()
@@ -1718,10 +2217,6 @@ ShellRoot {
                     }
                     onFocusMinutesChangedByUser: minutes => {
                         preferences.focusMinutes = minutes
-                        root.saveDisplayPreferences()
-                    }
-                    onBreakMinutesChangedByUser: minutes => {
-                        preferences.breakMinutes = minutes
                         root.saveDisplayPreferences()
                     }
                     onFocusChimeToggled: enabled => {
@@ -1843,29 +2338,17 @@ ShellRoot {
             }
 
             Ui.ControlNotice {
+                id: controlNotice
                 anchors.centerIn: parent
                 anchors.verticalCenterOffset: -4 * (1 - pill.controlLayoutProgress)
-                width: Math.min(132, pill.width)
+                width: Math.min(180, pill.width)
                 height: Math.min(40, pill.height)
                 kind: root.controlKind
                 level: root.controlLevel
                 muted: root.controlMuted
-                revision: root.controlRevision
                 fontFamily: root.fontFamily
                 opacity: pill.popupContent(pill.controlLayoutProgress)
                 visible: opacity > 0
-            }
-
-            Rectangle {
-                anchors.fill: parent
-                radius: pill.radius
-                opacity: pill.appLayoutProgress * preferences.backgroundOpacity / 100
-                visible: opacity > 0
-
-                gradient: Gradient {
-                    GradientStop { position: 0; color: "#26242e" }
-                    GradientStop { position: 1; color: "#15141a" }
-                }
             }
 
             HoverHandler {
@@ -1879,152 +2362,40 @@ ShellRoot {
                 color: "transparent"
                 border.width: 1
                 border.color: Qt.rgba(0.95, 0.94, 1, 0.10 - 0.035 * pill.appLayoutProgress)
-                opacity: pill.popupContent(pill.popupProgress) * preferences.backgroundOpacity / 100
+                opacity: pill.popupContent(pill.popupProgress) * root.effectiveBackgroundOpacity
                 visible: opacity > 0
             }
 
-            Rectangle {
-                id: appNoticeIcon
-
-                x: 13
-                y: 13 + 2 * pill.appDetailProgress - 5 * (1 - pill.appLayoutProgress)
-                width: 28
-                height: width
-                radius: width / 2
-                opacity: pill.appContent
+            Ui.SystemNotice {
+                id: systemNotice
+                width: parent.width
+                height: parent.height
+                anchors.centerIn: parent
+                anchors.verticalCenterOffset: -4 * (1 - pill.appLayoutProgress)
+                detail: (appNotice && appNotifications.currentGroup.length > 1
+                    ? appNotifications.currentGroup.length + (email ? " emails · " : " messages · ") : "") + (pill.systemNoticeEvent?.name ?? "")
+                    + (Number.isFinite(pill.systemNoticeEvent?.battery) ? " · " + pill.systemNoticeEvent.battery + "%" : "")
+                heading: pill.systemNoticeEvent?.sender ?? pill.systemNoticeEvent?.heading ?? ""
+                sourceLabel: appNotice && heading !== appNotifications.current?.source
+                    ? appNotifications.current?.source ?? "" : ""
+                iconUrl: appNotifications.current?.iconUrl ?? ""
+                desktopIconUrl: appNotifications.current?.desktopIconUrl ?? ""
+                expandedDetail: appNotice
+                    ? appNotifications.currentGroup.map(entry => entry.message).join("\n\n") : detail
+                expandedRichText: appNotice
+                    ? appNotifications.currentGroup.map(entry => appNotifications.messageWithLinks(entry.message)).join("<br><br>") : ""
+                onLinkActivated: url => root.openNotificationLink(url)
+                location: pill.systemNoticeEvent?.location ?? ""
+                expansion: pill.appDetailProgress
+                compactWidth: pill.appCompactWidth
+                expandedWidth: pill.appDetailWidth
+                expandedHeight: pill.appDetailHeight
+                kind: pill.systemNoticeEvent?.kind ?? "wifi"
+                connected: pill.systemNoticeEvent?.connected ?? false
+                fontFamily: compactClockFont.status === FontLoader.Ready ? compactClockFont.name : root.fontFamily
+                panelOpacity: root.effectiveBackgroundOpacity
+                opacity: pill.systemNoticeEvent ? pill.appContent : 0
                 visible: opacity > 0
-                color: "#393345"
-
-                Image {
-                    id: appIconImage
-
-                    anchors.centerIn: parent
-                    width: 19
-                    height: width
-                    sourceSize: Qt.size(32, 32)
-                    fillMode: Image.PreserveAspectFit
-                    source: appNotifications.current?.icon
-                        ? Quickshell.iconPath(appNotifications.current.icon, true) : ""
-                }
-
-                Text {
-                    anchors.centerIn: parent
-                    visible: appIconImage.status !== Image.Ready
-                    text: (appNotifications.current?.source ?? "").slice(0, 1).toUpperCase()
-                    color: "#eee4fb"
-                    font.family: appNoticeHeading.font.family
-                    font.pixelSize: 13
-                    font.weight: Font.DemiBold
-                }
-            }
-
-            PanelLabel {
-                id: appNoticeHeading
-
-                x: appNoticeIcon.x + appNoticeIcon.width + 9
-                y: 8 + 3 * pill.appDetailProgress - 5 * (1 - pill.appLayoutProgress)
-                width: Math.max(0, pill.width - x - 16 - (appNoticeSource.visible ? appNoticeSource.width + 10 : 0))
-                opacity: pill.appContent
-                visible: opacity > 0
-                text: appNotifications.current?.title || appNotifications.current?.source || ""
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                color: "#faf9fd"
-                font.family: compactClockFont.status === FontLoader.Ready ? "Inter" : root.fontFamily
-                font.pixelSize: 14
-                font.weight: Font.DemiBold
-            }
-
-            PanelLabel {
-                id: appNoticeSource
-
-                x: pill.width - width - 16
-                anchors.verticalCenter: appNoticeHeading.verticalCenter
-                width: Math.min(implicitWidth, 88)
-                opacity: pill.appContent
-                visible: opacity > 0 && !!appNotifications.current?.title
-                text: appNotifications.current?.source ?? ""
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                color: "#c6bed2"
-                font.family: appNoticeHeading.font.family
-                font.pixelSize: 11
-            }
-
-            PanelLabel {
-                x: appNoticeHeading.x
-                y: appNoticeHeading.y + appNoticeHeading.height + 2
-                width: Math.max(0, pill.width - x - 16)
-                opacity: pill.appContent * Math.max(0, 1 - pill.appDetailProgress * 2)
-                visible: opacity > 0
-                text: appNotifications.currentGroup.length > 1 && appFullMessage.plainMessage
-                    ? appNotifications.currentGroup.length + " new messages · " + appFullMessage.plainMessage
-                    : appFullMessage.plainMessage || "New notification"
-                textFormat: Text.PlainText
-                elide: Text.ElideRight
-                color: "#eeebf4"
-                font.family: appNoticeHeading.font.family
-                font.pixelSize: 14
-                font.weight: Font.Medium
-            }
-
-            TextMetrics {
-                id: appMessageMeasure
-                font: appFullMessage.font
-                text: appNotifications.currentGroup.map(entry => entry.message).join(" ")
-            }
-
-            Flickable {
-                id: appMessageViewport
-                x: appNoticeHeading.x
-                y: appNoticeHeading.y + appNoticeHeading.height + 5
-                width: Math.max(0, pill.width - x - 16)
-                height: Math.max(0, pill.height - y - 12)
-                contentWidth: width
-                contentHeight: appFullMessage.implicitHeight
-                clip: true
-                opacity: pill.appContent * Math.max(0, pill.appDetailProgress * 2 - 1)
-                visible: opacity > 0
-                boundsBehavior: Flickable.StopAtBounds
-                flickableDirection: Flickable.VerticalFlick
-                onVisibleChanged: if (!visible) contentY = 0
-
-                Controls.ScrollBar.vertical: Controls.ScrollBar {
-                    width: 6
-                    padding: 1
-                    policy: appMessageViewport.contentHeight > appMessageViewport.height
-                        ? Controls.ScrollBar.AlwaysOn : Controls.ScrollBar.AlwaysOff
-                    contentItem: Rectangle {
-                        radius: width / 2
-                        color: "#81788e"
-                    }
-                }
-
-                PanelLabel {
-                    id: appFullMessage
-                    // Keep wrapping stable during expansion.
-                    width: Math.max(0, pill.appDetailWidth - appMessageViewport.x - 24)
-                    readonly property string plainMessage: appNotifications.current?.message ?? ""
-                    text: appNotifications.currentGroup.map(entry => appNotifications.messageWithLinks(entry.message)).join("<br><br>")
-                    textFormat: Text.RichText
-                    wrapMode: Text.Wrap
-                    onLinkActivated: url => {
-                        if (/^https?:\/\//i.test(url))
-                            Quickshell.execDetached([
-                                decodeURIComponent(Qt.resolvedUrl("scripts/open-browser").toString().replace(/^file:\/\//, "")), url
-                            ])
-                    }
-
-                    HoverHandler {
-                        cursorShape: appFullMessage.hoveredLink ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        blocking: false
-                    }
-                    lineHeight: 1.28
-                    color: "#faf9fd"
-                    font.family: appNoticeHeading.font.family
-                    font.pixelSize: 16
-                    font.weight: Font.Medium
-                }
             }
 
             Ui.BatteryNotice {

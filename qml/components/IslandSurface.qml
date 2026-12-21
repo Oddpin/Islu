@@ -7,6 +7,17 @@ Item {
     required property real cornerRadius
     required property real expansion
     required property real motion
+    property real idleTint: 0
+    property string idleTheme: ""
+    readonly property var idleColors: ({
+        earlyMorning: ["#192433", "#38404a", "#765649"],
+        morning: ["#302e2b", "#423e37", "#625847"],
+        afternoon: ["#4a443e", "#5c5348", "#514a42"],
+        evening: ["#37324d", "#563d56", "#86554f"],
+        night: ["#192641", "#253554", "#384766"],
+        midnight: ["#100e17", "#19151f", "#2d2334"],
+        amoled: ["#131211", "#131211", "#131211"]
+    })[idleTheme] ?? ["transparent", "transparent", "transparent"]
 
     readonly property color centerColor: Qt.rgba(0.025, 0.025, 0.036, 0.83)
     readonly property color edgeColor: Qt.rgba(0.025, 0.025, 0.036, 0.79 - 0.11 * motion)
@@ -18,6 +29,8 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: surface.cornerRadius
+        opacity: 1 - surface.idleTint
+        visible: opacity > 0
 
         gradient: Gradient {
             orientation: Gradient.Horizontal
@@ -31,6 +44,8 @@ Item {
     Rectangle {
         anchors.fill: parent
         radius: surface.cornerRadius
+        opacity: 1 - surface.idleTint
+        visible: opacity > 0
 
         gradient: Gradient {
             GradientStop {
@@ -47,4 +62,20 @@ Item {
             }
         }
     }
+    Rectangle {
+        anchors.fill: parent
+        radius: surface.cornerRadius
+        opacity: surface.idleTint
+        visible: opacity > 0
+
+        gradient: Gradient {
+            orientation: Gradient.Horizontal
+            GradientStop { position: 0; color: surface.idleColors[0] }
+            GradientStop { position: 0.53; color: surface.idleColors[1] }
+            GradientStop { position: 1; color: surface.idleColors[2] }
+        }
+
+
+    }
+
 }

@@ -167,7 +167,6 @@ Item {
     Services.FocusTimer {
         id: rehearsal
         focusMinutes: 25
-        breakMinutes: 5
         persistent: false
     }
 
@@ -273,14 +272,13 @@ Item {
             visible: demo.showingSettings
             enabled: false
             opacity: demo.progress(0.15, 0.5) * (1 - island.homeBlend)
-            fontFamily: demo.fontFamily
+            fontFamily: demo.compactFontFamily
             showDate: true
             showWeather: true
             showBattery: true
             backgroundOpacity: 100
             batteryAlertThreshold: 15
             focusMinutes: 25
-            breakMinutes: 5
             focusChimeEnabled: true
             maxSessionMinutes: 180
             clockFormat: demo.clockFormat

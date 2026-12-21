@@ -14,6 +14,23 @@ Scope {
     property real nextLocationRequestAt: 0
     property real nextRequestAt: 0
     property real temperature: NaN
+    property int code: -1
+    property int reportedDaylight: -1
+    property var daylightWindows: []
+    property real daylightTime: 0
+    readonly property int daylight: daylightWindows.length > 0
+        ? (daylightWindows.some(window => daylightTime >= window.sunrise && daylightTime < window.sunset) ? 1 : 0)
+        : reportedDaylight
+
+    readonly property string condition: !hasTemperature ? "Unavailable" : ({
+        0: "Clear", 1: "Mostly clear", 2: "Partly cloudy", 3: "Overcast",
+        45: "Fog", 48: "Freezing fog", 51: "Drizzle", 53: "Drizzle", 55: "Heavy drizzle",
+        56: "Freezing drizzle", 57: "Freezing drizzle", 61: "Light rain", 63: "Rain", 65: "Heavy rain",
+        66: "Freezing rain", 67: "Freezing rain", 71: "Light snow", 73: "Snow", 75: "Heavy snow",
+        77: "Snow grains", 80: "Showers", 81: "Showers", 82: "Heavy showers",
+        85: "Snow showers", 86: "Snow showers", 95: "Thunderstorm",
+        96: "Storm with hail", 99: "Storm with hail"
+    })[code] || ""
     property real temperatureUpdatedAt: 0
 
     readonly property var location: manualLocation ?? automaticLocation
@@ -28,6 +45,8 @@ Scope {
     onDetectLocationChanged: Qt.callLater(refresh)
     onLocationKeyChanged: {
         temperature = NaN
+        reportedDaylight = -1
+        daylightWindows = []
         nextRequestAt = 0
         Qt.callLater(refresh)
     }
@@ -42,6 +61,7 @@ Scope {
 
     function refresh(): void {
         const now = Date.now()
+        daylightTime = now / 1000
         if (hasTemperature && now - temperatureUpdatedAt >= 60 * 60 * 1000)
             temperature = NaN
         if (request.running)
@@ -54,7 +74,8 @@ Scope {
 
         const url = locate
             ? "https://ipwho.is/?fields=success,city,region,latitude,longitude,country_code,timezone.id"
-            : "https://api.open-meteo.com/v1/forecast?current=temperature_2m"
+            : "https://api.open-meteo.com/v1/forecast?current=temperature_2m,weather_code,is_day"
+                + "&daily=sunrise,sunset&timezone=auto&timeformat=unixtime&forecast_days=2"
                 + "&latitude=" + location.latitude.toFixed(2)
                 + "&longitude=" + location.longitude.toFixed(2)
         request.locating = locate
@@ -65,6 +86,17 @@ Scope {
         else
             nextRequestAt = now + 60 * 1000
         request.running = true
+    }
+
+    function updateDaylight(data: var): void {
+        const isDay = data.current.is_day
+        reportedDaylight = isDay === 0 || isDay === 1 ? isDay : -1
+        const sunrises = data.daily?.sunrise ?? []
+        const sunsets = data.daily?.sunset ?? []
+        const windows = sunrises.map((sunrise, index) => ({ sunrise, sunset: sunsets[index] }))
+        daylightWindows = windows.every(window => Number.isFinite(window.sunrise) && window.sunrise > 0
+            && Number.isFinite(window.sunset) && window.sunrise < window.sunset) ? windows : []
+        daylightTime = Date.now() / 1000
     }
 
     Component.onCompleted: Qt.callLater(refresh)
@@ -108,6 +140,8 @@ Scope {
             } else if (Number.isFinite(data?.current?.temperature_2m)) {
                 weather.nextRequestAt = Date.now() + 15 * 60 * 1000
                 weather.temperatureUpdatedAt = Date.now()
+                weather.code = data.current.weather_code ?? -1
+                weather.updateDaylight(data)
                 weather.temperature = data.current.temperature_2m
             }
         }

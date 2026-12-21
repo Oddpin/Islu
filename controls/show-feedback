@@ -1,0 +1,31 @@
+#!/usr/bin/env python3
+"""Report the actual control level after a key press, even at its limit."""
+
+import json
+import os
+from pathlib import Path
+import socket
+import sys
+
+
+def main():
+    kind, raw_level, *mute = sys.argv[1:]
+    if kind not in ("volume", "brightness"):
+        return 1
+    level = max(0, min(100, int(raw_level)))
+    packet = {"control": kind, "level": level, "muted": bool(mute and mute[0] == "true"), "keyEvent": True}
+    runtime = os.environ.get("XDG_RUNTIME_DIR")
+    if not runtime:
+        return 1
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(0.2)
+        connection.connect(str(Path(runtime) / "islu-notifications.sock"))
+        connection.sendall((json.dumps(packet) + "\n").encode())
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, ValueError):
+        sys.exit(1)

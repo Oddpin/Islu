@@ -6,6 +6,10 @@ Item {
     id: page
 
     required property string fontFamily
+    required property color foreground
+    required property color secondary
+    required property color accent
+    required property color controlColor
     required property bool active
     required property bool saving
     required property bool saveFailed
@@ -23,6 +27,12 @@ Item {
     property string message: ""
     implicitHeight: resultsColumn.y + (saveFailed || (active && query.length >= 2 && results.length === 0)
         ? statusLabel.implicitHeight + 7 : resultsColumn.implicitHeight)
+
+    function containsEditingPoint(position: point): bool {
+        return cityInput.contains(cityInput.mapFromItem(page, position))
+            || autoLocation.contains(autoLocation.mapFromItem(page, position))
+            || (resultsColumn.visible && resultsColumn.contains(resultsColumn.mapFromItem(page, position)))
+    }
 
     onActiveChanged: {
         if (active) {
@@ -104,20 +114,22 @@ Item {
 
     Text {
         x: 12
-        y: 6
-        text: "Weather city"
-        color: "#e7e7ee"
+        y: (44 - height) / 2
+        width: Math.max(0, cityInput.x - x - 12)
+        text: "Location"
+        color: page.foreground
         font.family: page.fontFamily
-        font.pixelSize: 13
-        font.variableAxes: ({ "wght": 670 })
+        font.pixelSize: 14
+        elide: Text.ElideRight
     }
 
     Controls.Button {
+        id: autoLocation
         anchors.right: parent.right
         anchors.rightMargin: 12
-        y: 2
-        height: 25
-        width: 52
+        y: 8
+        height: 28
+        width: 44
         text: "Auto"
         enabled: !page.saving && page.manualLocation
         hoverEnabled: true
@@ -126,33 +138,34 @@ Item {
 
         contentItem: Text {
             text: parent.text
-            color: parent.enabled ? "#e6e6ed" : "#93939e"
+            color: autoLocation.enabled && autoLocation.hovered ? page.foreground : page.secondary
             font.family: page.fontFamily
-            font.pixelSize: 11
+            font.pixelSize: 12
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
 
         background: Rectangle {
-            radius: height / 2
-            color: parent.hovered ? "#34343e" : "#24242c"
+            radius: 7
+            color: autoLocation.enabled && autoLocation.hovered ? page.controlColor : "transparent"
         }
     }
 
     Controls.TextField {
         id: cityInput
 
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.margins: 12
-        y: 33
-        height: 31
+        anchors.right: autoLocation.left
+        anchors.rightMargin: 6
+        width: Math.min(200, parent.width * 0.5)
+        y: 7
+        height: 30
         leftPadding: 10
         rightPadding: 10
         placeholderText: page.active ? "Search for a city" : "Automatic location"
         Accessible.name: "Search for a city"
-        placeholderTextColor: "#9999a5"
-        color: "#eeeeF3"
+        placeholderTextColor: page.secondary
+        color: page.active ? page.foreground : page.secondary
+        horizontalAlignment: page.active ? Text.AlignLeft : Text.AlignRight
         selectByMouse: true
         enabled: !page.saving
         maximumLength: 100
@@ -176,10 +189,10 @@ Item {
         }
 
         background: Rectangle {
-            radius: 9
-            color: "#24202d"
+            radius: 7
+            color: page.controlColor
             border.width: cityInput.activeFocus ? 1 : 0
-            border.color: "#887b9c"
+            border.color: page.accent
         }
     }
 
@@ -192,7 +205,7 @@ Item {
         text: page.saveFailed ? "Couldn’t save the city"
             : page.message
         elide: Text.ElideRight
-        color: "#adaeba"
+        color: page.saveFailed ? "#d1a49b" : page.secondary
         font.family: page.fontFamily
         font.pixelSize: 11
     }
@@ -202,7 +215,7 @@ Item {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.margins: 12
-        y: 69
+        y: 44
         visible: !page.saveFailed
 
         Repeater {
@@ -214,7 +227,7 @@ Item {
                 required property var modelData
 
                 width: parent.width
-                height: 28
+                height: 34
                 enabled: !page.saving
                 hoverEnabled: true
                 leftPadding: 10
@@ -224,7 +237,7 @@ Item {
 
                 background: Rectangle {
                     radius: 7
-                    color: cityResult.down ? "#32323c" : cityResult.hovered ? "#25252e" : "transparent"
+                    color: cityResult.down || cityResult.hovered ? page.controlColor : "transparent"
                 }
 
                 contentItem: Row {
@@ -235,10 +248,10 @@ Item {
                         width: Math.min(implicitWidth, parent.width * 0.52)
                         text: cityResult.text
                         elide: Text.ElideRight
-                        color: "#eeeeF3"
+                        color: page.foreground
                         font.family: page.fontFamily
-                        font.pixelSize: 12
-                        font.variableAxes: ({ "wght": 620 })
+                        font.pixelSize: 13
+                        font.weight: Font.Normal
                     }
 
                     Text {
@@ -247,9 +260,9 @@ Item {
                         text: [cityResult.modelData.admin1, cityResult.modelData.country]
                             .filter(name => name && name !== cityResult.text).join(", ")
                         elide: Text.ElideRight
-                        color: "#aaaab7"
+                        color: page.secondary
                         font.family: page.fontFamily
-                        font.pixelSize: 10
+                        font.pixelSize: 11
                     }
                 }
             }

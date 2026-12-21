@@ -15,8 +15,8 @@ Scope {
 
         const workspace = monitor.activeWorkspace ?? monitor.lastIpcObject.activeWorkspace
         const special = monitor.lastIpcObject.specialWorkspace
-        return Hyprland.toplevels.values.map(window => window.lastIpcObject).filter(window =>
-            window.mapped && !window.hidden && window.monitor === monitor.id
+        return Hyprland.toplevels.values.map(window => window?.lastIpcObject).filter(window =>
+            window?.mapped && !window.hidden && window.monitor === monitor.id
                 && (window.pinned || (workspace && window.workspace?.name === workspace.name)
                     || (special?.name && window.workspace?.name === special.name)))
     }

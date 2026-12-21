@@ -61,7 +61,19 @@ if runtime and app:
         "category": os.environ.get("DUNST_CATEGORY", "")[:128],
         "id": os.environ.get("DUNST_ID", "")[:24],
         "tag": os.environ.get("DUNST_STACK_TAG", "")[:128],
+        "icon": os.environ.get("DUNST_ICON_PATH", "")[:4096],
     }
+    icon_path = os.environ.get("DUNST_ICON_PATH", "")
+    icon_name = Path(icon_path).name
+    if app.lower() == "t2" and icon_name in ("muted-mic.svg", "unmuted-mic.svg"):
+        alert["category"] = "device.microphone"
+    if app.lower() == "t1" and alert["summary"].lower().startswith("saved in "):
+        if icon_path.startswith("/") and Path(icon_path).suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"):
+            alert["body"] = icon_path
+        else:
+            alert["body"] = alert["summary"]
+        alert["summary"] = "Screenshot saved"
+        alert["category"] = "device.screenshot"
     control = control_event(app, alert["category"], alert["summary"], alert["body"])
     if control is not None:
         alert = control

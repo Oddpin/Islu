@@ -21,12 +21,12 @@ Item {
         id: heading
 
         x: 27
-        y: 15
+        y: 14
         text: "Media sources"
-        color: "#aeabbb"
+        color: "#ded8d2"
         font.family: page.fontFamily
-        font.pixelSize: 12
-        font.weight: Font.Medium
+        font.pixelSize: 14
+        font.weight: Font.DemiBold
         Accessible.role: Accessible.Heading
     }
 
@@ -40,10 +40,10 @@ Item {
         anchors.bottom: parent.bottom
         anchors.leftMargin: 18
         anchors.rightMargin: 18
-        anchors.bottomMargin: 12
+        anchors.bottomMargin: 10
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        spacing: 4
+        spacing: 3
         model: page.sources
 
         Controls.ScrollIndicator.vertical: Controls.ScrollIndicator {
@@ -62,7 +62,7 @@ Item {
             readonly property bool playing: modelData.item?.playing ?? modelData.player.isPlaying
 
             width: list.width - 5
-            height: 37
+            height: 40
             padding: 0
             hoverEnabled: true
             text: modelData.item?.title || modelData.player.trackTitle || appName
@@ -70,10 +70,12 @@ Item {
             Accessible.checked: selected
             Accessible.name: text + ", " + appName
             onClicked: page.sourceSelected(sourceName, token)
+            HoverHandler { cursorShape: Qt.PointingHandCursor }
 
             background: Rectangle {
-                radius: 11
-                color: row.hovered ? "#25222d" : "transparent"
+                radius: 9
+                color: row.selected ? (row.hovered || row.visualFocus ? "#33332e" : "#282b26")
+                    : row.hovered || row.visualFocus ? "#262320" : "transparent"
                 Behavior on color { ColorAnimation { duration: 130 } }
             }
 
@@ -89,18 +91,20 @@ Item {
                         width: parent.width
                         text: row.text
                         textFormat: Text.PlainText
-                        color: "#eeeaf5"
+                        color: "#f2efea"
                         font.family: page.fontFamily
-                        font.pixelSize: 12
+                        font.pixelSize: 14
+                        font.weight: Font.Medium
                         elide: Text.ElideRight
                     }
                     Text {
                         width: parent.width
                         text: row.appName + (row.playing ? " · Playing" : " · Paused")
                         textFormat: Text.PlainText
-                        color: "#a39bad"
+                        color: "#c3b9b1"
                         font.family: page.fontFamily
-                        font.pixelSize: 10
+                        font.pixelSize: 11
+                        font.weight: Font.Medium
                         elide: Text.ElideRight
                     }
                 }
@@ -110,10 +114,10 @@ Item {
                     anchors.rightMargin: 11
                     anchors.verticalCenter: parent.verticalCenter
                     visible: row.selected
-                    width: 4
+                    width: 6
                     height: width
                     radius: width / 2
-                    color: "#c5b8df"
+                    color: "#b3d2ba"
                 }
             }
         }

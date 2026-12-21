@@ -1,6 +1,7 @@
 pragma ComponentBehavior: Bound
 
 import QtQuick
+import QtQuick.Shapes
 import "../components" as Ui
 import QtQuick.Controls.Basic as Controls
 
@@ -8,11 +9,20 @@ Item {
     id: page
 
     property bool displaySaveFailed: false
+    property string homeThemeMode: ""
     property bool startupVisible: false
     property bool startupAvailable: false
     property bool startupEnabled: false
     property bool startupBusy: false
     property string startupError: ""
+    property bool quickAppsAvailable: false
+    property var selectedQuickApps: []
+    property var quickAppCatalog: []
+    property int quickAppLimit: 4
+    property bool quickAppsOpen: false
+    property real quickAppsProgress: quickAppsOpen ? 1 : 0
+    signal quickAppAdded(string id)
+    signal quickAppRemoved(string id)
     required property bool notificationsEnabled
     signal notificationsToggled(bool enabled)
     signal startupToggled(bool enabled)
@@ -22,9 +32,9 @@ Item {
     required property bool showWeather
     required property bool showBattery
     required property int backgroundOpacity
+    property real effectiveBackgroundOpacity: backgroundOpacity / 100
     required property int batteryAlertThreshold
     required property int focusMinutes
-    required property int breakMinutes
     required property bool focusChimeEnabled
     required property int maxSessionMinutes
     required property string clockFormat
@@ -37,20 +47,22 @@ Item {
 
     property bool cityEditing: false
     property NumberSetting numberEditing: null
-    readonly property bool editing: cityEditing || numberEditing !== null
+    readonly property bool editing: cityEditing || numberEditing !== null || (quickAppsOpen && quickAppsEditor.searchEditing)
     readonly property point twentyFourHourCenter: clockChoice.optionCenter(page, 0)
 
     readonly property bool atTop: viewport.contentY <= 0.5
-    readonly property color foreground: "#f7f3fc"
-    readonly property color secondary: "#c5bdd1"
-    readonly property color accent: "#deccff"
-    readonly property color controlColor: Qt.rgba(1, 1, 1, 0.045)
-    readonly property real inset: 19
+    readonly property color foreground: "#e2dfdb"
+    readonly property color secondary: "#a6a39e"
+    readonly property color accent: "#b8c9b9"
+    readonly property color groupColor: Qt.rgba(0.14, 0.135, 0.125, 0.84 * effectiveBackgroundOpacity)
+    readonly property color controlColor: "#302e2b"
+    readonly property color dividerColor: Qt.rgba(1, 1, 1, 0.055)
+    readonly property real inset: 20
 
     signal backgroundOpacityMoved(int percent)
+    signal homeThemeModeSelected(string mode)
     signal batteryAlertThresholdMoved(int percent)
     signal focusMinutesChangedByUser(int minutes)
-    signal breakMinutesChangedByUser(int minutes)
     signal focusChimeToggled(bool enabled)
     signal citySelected(var place)
     signal citySearchEdited()
@@ -60,17 +72,56 @@ Item {
     signal timeFormatChanged(string format)
     signal temperatureUnitSelected(string unit)
 
+    Behavior on quickAppsProgress {
+        NumberAnimation { duration: 180; easing.type: Easing.InOutCubic }
+    }
+
     function scrollBy(pixels: real): void {
+        if (quickAppsOpen) {
+            quickAppsEditor.scrollBy(pixels)
+            return
+        }
         viewport.contentY = Math.max(0, Math.min(viewport.contentHeight - viewport.height, viewport.contentY + pixels))
     }
 
     function resetScroll(): void {
+        closeQuickApps()
         viewport.contentY = 0
     }
 
     function finishEditing(): void {
         numberEditing?.finish(true)
         cityEditing = false
+        if (quickAppsOpen)
+            quickAppsEditor.releaseSearchFocus()
+    }
+
+    function closeQuickApps(): void {
+        if (!quickAppsOpen)
+            return
+        quickAppsEditor.closePicker()
+        quickAppsOpen = false
+    }
+
+    TapHandler {
+        enabled: page.editing
+        acceptedButtons: Qt.LeftButton
+        gesturePolicy: TapHandler.DragThreshold
+        onTapped: eventPoint => {
+            const position = eventPoint.position
+            const number = page.numberEditing
+            const finishNumber = number && !number.containsInputPoint(number.mapFromItem(page, position))
+            const finishCity = page.cityEditing && !city.containsEditingPoint(city.mapFromItem(page, position))
+            // Deliver the tap to the chosen control before closing a search that may resize the list.
+            if (finishNumber || finishCity) {
+                Qt.callLater(() => {
+                    if (finishNumber && page.numberEditing === number)
+                        number.finish(true)
+                    if (finishCity && page.cityEditing)
+                        page.cityEditing = false
+                })
+            }
+        }
     }
 
     function revealCityResults(): void {
@@ -81,7 +132,7 @@ Item {
     }
 
     component SettingLabel: Ui.IslandLabel {
-        panelOpacity: page.backgroundOpacity / 100
+        panelOpacity: page.effectiveBackgroundOpacity
     }
 
     component RowLabel: SettingLabel {
@@ -89,7 +140,7 @@ Item {
         color: page.foreground
         font.family: page.fontFamily
         font.pixelSize: 14
-        font.variableAxes: ({ "wght": 590 })
+        font.weight: Font.Normal
         verticalAlignment: Text.AlignVCenter
         elide: Text.ElideRight
     }
@@ -107,7 +158,11 @@ Item {
         signal committed(int value)
 
         width: parent.width
-        height: 46
+        height: 44
+
+        function containsInputPoint(position: point): bool {
+            return input.contains(input.mapFromItem(setting, position))
+        }
 
         function finish(save: bool): void {
             if (!active)
@@ -123,6 +178,7 @@ Item {
 
         RowLabel {
             x: 12
+            width: input.x - x - 12
             anchors.verticalCenter: parent.verticalCenter
             text: setting.label
         }
@@ -133,12 +189,12 @@ Item {
             anchors.right: parent.right
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
-            width: 78
+            width: 88
             height: 30
             rightPadding: suffix.width + 16
             horizontalAlignment: Text.AlignRight
             verticalAlignment: Text.AlignVCenter
-            color: page.accent
+            color: setting.active ? page.foreground : page.secondary
             font.family: page.fontFamily
             font.pixelSize: 13
             inputMethodHints: Qt.ImhDigitsOnly
@@ -173,7 +229,7 @@ Item {
             Keys.onEscapePressed: setting.finish(false)
 
             background: Rectangle {
-                radius: 8
+                radius: 7
                 color: page.controlColor
                 border.width: input.activeFocus ? 1 : 0
                 border.color: page.accent
@@ -198,18 +254,25 @@ Item {
         required property var values
         required property var labels
         required property string value
-        property int optionsWidth: 92
+        property int optionsWidth: 108
         signal selected(string value)
 
         function optionCenter(target: Item, index: int): point {
-            return options.mapToItem(target, 2 + (index + 0.5) * options.segmentWidth, options.height / 2)
+            let x = 2 + (index + 0.5) * options.segmentWidth
+            let y = options.height / 2
+            for (let item = options; item && item !== target; item = item.parent) {
+                x += item.x
+                y += item.y
+            }
+            return Qt.point(x, y)
         }
 
         width: parent.width
-        height: 42
+        height: 44
 
         RowLabel {
             x: 12
+            width: options.x - x - 12
             anchors.verticalCenter: parent.verticalCenter
             text: choice.label
         }
@@ -224,7 +287,7 @@ Item {
             anchors.rightMargin: 12
             anchors.verticalCenter: parent.verticalCenter
             width: choice.optionsWidth
-            height: 27
+            height: 29
             radius: 8
             color: page.controlColor
 
@@ -235,7 +298,7 @@ Item {
                 width: options.segmentWidth
                 height: options.height - 4
                 radius: 6
-                color: Qt.rgba(0.77, 0.66, 0.9, 0.17)
+                color: "#45423e"
                 Behavior on x { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
             }
 
@@ -253,16 +316,21 @@ Item {
                     height: options.height - 4
                     padding: 0
                     text: choice.labels[index]
+                    hoverEnabled: true
                     Accessible.role: Accessible.RadioButton
                     Accessible.checked: index === options.selectedIndex
-                    onClicked: choice.selected(modelData)
+                    Accessible.name: choice.label + ", " + text
+                    onClicked: {
+                        choice.selected(modelData)
+                        page.finishEditing()
+                    }
                     background: Item {}
 
                     contentItem: Text {
                         text: option.text
-                        color: option.index === options.selectedIndex ? page.accent : page.secondary
+                        color: option.index === options.selectedIndex || option.hovered ? page.foreground : page.secondary
                         font.family: page.fontFamily
-                        font.pixelSize: 11
+                        font.pixelSize: 12
                         horizontalAlignment: Text.AlignHCenter
                         verticalAlignment: Text.AlignVCenter
                     }
@@ -276,11 +344,9 @@ Item {
 
         required property string label
         width: parent.width
-        height: 27
+        height: 29
 
         SettingLabel {
-            id: name
-
             anchors.left: parent.left
             anchors.leftMargin: 12
             anchors.verticalCenter: parent.verticalCenter
@@ -288,18 +354,8 @@ Item {
             color: page.secondary
             font.family: page.fontFamily
             font.pixelSize: 12
-            font.weight: Font.DemiBold
+            font.weight: Font.Normal
             Accessible.role: Accessible.Heading
-        }
-
-        Rectangle {
-            anchors.left: name.right
-            anchors.leftMargin: 12
-            anchors.right: parent.right
-            anchors.rightMargin: 12
-            anchors.verticalCenter: parent.verticalCenter
-            height: 1
-            color: Qt.rgba(1, 1, 1, 0.065)
         }
     }
 
@@ -310,65 +366,82 @@ Item {
         default property alias rows: groupRows.data
 
         width: parent.width
-        height: groupRows.implicitHeight
+        height: heading.height + groupRows.implicitHeight
 
-        data: Column {
-            id: groupRows
-            width: parent.width
-            SectionHeading { label: group.label }
-        }
+        data: [
+            SectionHeading {
+                id: heading
+                label: group.label
+            },
+            Rectangle {
+                y: heading.height
+                width: group.width
+                height: groupRows.implicitHeight
+                radius: 12
+                color: page.groupColor
+                border.width: 1
+                border.color: page.dividerColor
+            },
+            Column {
+                id: groupRows
+                y: heading.height
+                width: group.width
+            },
+            Repeater {
+                model: Math.max(0, groupRows.visibleChildren.length - 1)
+                Rectangle {
+                    required property int index
+                    x: 12
+                    y: groupRows.y + (groupRows.visibleChildren[index + 1]?.y ?? 0)
+                    width: Math.max(0, group.width - 24)
+                    height: 1
+                    color: page.dividerColor
+                }
+            }
+        ]
     }
 
     component SettingsSwitch: Controls.Switch {
         id: control
 
         width: parent.width
-        height: 42
+        height: 44
         leftPadding: 12
         rightPadding: 12
         hoverEnabled: true
 
-        background: Rectangle {
-            anchors.fill: parent
-            anchors.leftMargin: 5
-            anchors.rightMargin: 5
-            anchors.topMargin: 2
-            anchors.bottomMargin: 2
-            radius: 8
-            color: Qt.rgba(1, 1, 1, control.down ? 0.075 : control.hovered ? 0.035 : 0)
-            border.width: control.visualFocus ? 1 : 0
-            border.color: page.accent
+        Connections {
+            target: control
+            function onClicked() { page.finishEditing() }
         }
+
+        background: null
 
         contentItem: RowLabel {
             text: control.text
             rightPadding: 52
         }
 
-        indicator: Item {
+        indicator: Rectangle {
             x: control.width - control.rightPadding - width
             y: (control.height - height) / 2
-            width: 38
-            height: 18
+            width: 36
+            height: 20
+            radius: height / 2
+            opacity: control.enabled ? 1 : 0.5
+            color: control.checked ? "#57705e" : "#45423e"
+            border.width: control.visualFocus ? 1 : 0
+            border.color: page.accent
+            Behavior on color { ColorAnimation { duration: 150 } }
 
             Rectangle {
-                anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
-                width: 7
+                x: control.checked ? parent.width - width - 3 : 3
+                width: 14
                 height: width
                 radius: width / 2
-                color: control.checked ? page.accent : "transparent"
-                border.width: control.checked ? 0 : 1
-                border.color: "#93879f"
-            }
-
-            SettingLabel {
-                x: 14
-                anchors.verticalCenter: parent.verticalCenter
-                text: control.checked ? "On" : "Off"
-                color: control.checked ? page.accent : page.secondary
-                font.family: page.fontFamily
-                font.pixelSize: 12
+                color: control.checked ? "#d8e2d7" : "#a4a09a"
+                Behavior on x { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
             }
         }
     }
@@ -386,11 +459,14 @@ Item {
         enabled: direction < 0 ? step.setting.amount > step.setting.minimum : step.setting.amount < 100
         hoverEnabled: true
         autoRepeat: true
-        onClicked: step.setting.moved(Math.max(step.setting.minimum, Math.min(100, step.setting.amount + direction)))
+        onClicked: {
+            step.setting.moved(Math.max(step.setting.minimum, Math.min(100, step.setting.amount + direction)))
+            page.finishEditing()
+        }
 
         background: Rectangle {
             radius: 8
-            color: Qt.rgba(1, 1, 1, step.down ? 0.12 : step.hovered ? 0.075 : 0.045)
+            color: Qt.rgba(1, 1, 1, step.down ? 0.08 : step.hovered ? 0.04 : 0)
             border.width: step.visualFocus ? 1 : 0
             border.color: page.accent
         }
@@ -400,7 +476,7 @@ Item {
             color: step.enabled ? page.foreground : page.secondary
             opacity: step.enabled ? 1 : 0.45
             font.family: page.fontFamily
-            font.pixelSize: 17
+            font.pixelSize: 16
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
@@ -416,27 +492,27 @@ Item {
         signal moved(int percent)
 
         width: parent.width
-        height: 60
+        height: 63
 
         RowLabel {
             x: 12
-            y: 7
+            y: 9
             text: control.label
         }
 
         SettingLabel {
             anchors.right: parent.right
             anchors.rightMargin: 12
-            y: 7
+            y: 9
             text: control.amount + "%"
-            color: page.accent
+            color: page.secondary
             font.family: page.fontFamily
             font.pixelSize: 12
             font.features: ({ "tnum": 1 })
         }
 
-        StepButton { id: minus; x: 12; y: 24; setting: control; direction: -1 }
-        StepButton { id: plus; x: control.width - width - 12; y: 24; setting: control; direction: 1 }
+        StepButton { id: minus; x: 12; y: 29; setting: control; direction: -1 }
+        StepButton { id: plus; x: control.width - width - 12; y: 29; setting: control; direction: 1 }
 
         Controls.Slider {
             id: slider
@@ -445,7 +521,7 @@ Item {
             anchors.leftMargin: 8
             anchors.right: plus.left
             anchors.rightMargin: 8
-            y: 24
+            y: 29
             height: 29
             leftPadding: 1
             rightPadding: 1
@@ -457,20 +533,21 @@ Item {
             value: control.amount
             Accessible.name: control.label
             onMoved: control.moved(Math.round(value))
+            onPressedChanged: if (!pressed) page.finishEditing()
 
             background: Rectangle {
-                x: slider.leftPadding
+                x: slider.leftPadding + slider.handle.width / 2
                 y: (slider.height - height) / 2
-                width: slider.availableWidth
+                width: Math.max(0, slider.availableWidth - slider.handle.width)
                 height: 4
                 radius: height / 2
-                color: "#43394e"
+                color: "#403d38"
 
                 Rectangle {
                     width: slider.visualPosition * parent.width
                     height: parent.height
                     radius: parent.radius
-                    color: page.accent
+                    color: "#829584"
                 }
             }
 
@@ -480,7 +557,7 @@ Item {
                 width: 13
                 height: width
                 radius: width / 2
-                color: slider.pressed ? "#ffffff" : "#e5d9ff"
+                color: slider.pressed ? "#dce4d9" : "#c7d2c5"
             }
         }
     }
@@ -488,22 +565,24 @@ Item {
     SettingLabel {
         id: title
 
-        x: page.inset + 12
+        x: page.inset + 2
         y: 17
         text: "Settings"
         color: page.foreground
         font.family: page.fontFamily
-        font.pixelSize: 22
-        font.weight: Font.DemiBold
-        font.variableAxes: ({ "wght": 690 })
+        font.pixelSize: 19
+        font.weight: Font.Medium
         Accessible.role: Accessible.Heading
+        opacity: 1 - page.quickAppsProgress
+        visible: opacity > 0
     }
 
     SettingLabel {
         anchors.right: parent.right
-        anchors.rightMargin: page.inset + 12
+        anchors.rightMargin: page.inset + 2
         anchors.verticalCenter: title.verticalCenter
-        visible: page.displaySaveFailed
+        visible: page.displaySaveFailed && opacity > 0
+        opacity: 1 - page.quickAppsProgress
         text: "Couldn’t save changes"
         color: "#e7b5ad"
         font.family: page.fontFamily
@@ -515,13 +594,16 @@ Item {
         id: viewport
 
         x: page.inset
-        y: title.y + title.height + 11
+        y: title.y + title.height + 12
         width: Math.max(0, page.width - 2 * page.inset)
         height: Math.max(0, page.height - y - 18)
         contentWidth: width
         contentHeight: groups.implicitHeight
         interactive: false
         clip: true
+        opacity: 1 - page.quickAppsProgress
+        visible: opacity > 0
+        enabled: !page.quickAppsOpen
 
         Controls.ScrollBar.vertical: Controls.ScrollBar {
             parent: page
@@ -533,9 +615,13 @@ Item {
             padding: 2
             policy: viewport.contentHeight > viewport.height + 1
                 ? Controls.ScrollBar.AlwaysOn : Controls.ScrollBar.AlwaysOff
+                visible: viewport.visible && viewport.contentHeight > viewport.height + 1
+            opacity: viewport.opacity
+            enabled: !page.quickAppsOpen
+            onPressedChanged: if (!pressed) page.finishEditing()
             contentItem: Rectangle {
                 radius: width / 2
-                color: "#85768f"
+                color: "#6b675f"
             }
         }
 
@@ -543,10 +629,10 @@ Item {
             id: groups
 
             width: viewport.width
-            spacing: 9
+            spacing: 13
 
             SettingsGroup {
-                label: "Display"
+                label: "Appearance"
 
                 SettingsSwitch {
                     text: "Show date"
@@ -563,19 +649,101 @@ Item {
                     onSelected: value => page.timeFormatChanged(value)
                 }
 
+                ChoiceRow {
+                    label: "Time-based background"
+                    visible: page.homeThemeMode !== ""
+                    optionsWidth: 216
+                    values: ["auto", "hover", "amoled"]
+                    labels: ["Always", "On hover", "Off"]
+                    value: page.homeThemeMode
+                    onSelected: mode => page.homeThemeModeSelected(mode)
+                }
+
                 PercentControl {
                     label: "Background opacity"
                     amount: page.backgroundOpacity
                     onMoved: percent => page.backgroundOpacityMoved(percent)
                 }
+
+                Controls.Button {
+                    id: quickAppsRow
+                    width: parent.width
+                    height: 48
+                    visible: page.quickAppsAvailable
+                    padding: 0
+                    text: "Quick Apps"
+                    Accessible.name: "Manage Quick Apps"
+                    hoverEnabled: true
+                    HoverHandler { cursorShape: Qt.PointingHandCursor }
+                    onClicked: {
+                        page.finishEditing()
+                        page.quickAppsOpen = true
+                    }
+                    background: Rectangle {
+                        anchors.fill: parent
+                        anchors.margins: 3
+                        radius: 9
+                        color: Qt.rgba(1, 1, 1, quickAppsRow.down ? 0.06 : quickAppsRow.hovered ? 0.025 : 0)
+                        border.width: quickAppsRow.visualFocus ? 1 : 0
+                        border.color: page.accent
+                    }
+                    contentItem: Item {
+                        RowLabel {
+                            anchors.left: parent.left
+                            anchors.leftMargin: 12
+                            anchors.right: quickAppsPreview.left
+                            anchors.rightMargin: 8
+                            anchors.verticalCenter: parent.verticalCenter
+                            text: quickAppsRow.text
+                        }
+                        Row {
+                            id: quickAppsPreview
+                            anchors.right: parent.right
+                            anchors.rightMargin: 12
+                            anchors.verticalCenter: parent.verticalCenter
+                            spacing: 7
+                            Repeater {
+                                model: page.selectedQuickApps
+                                delegate: Ui.QuickAppIcon {
+                                    required property var modelData
+                                    anchors.verticalCenter: quickAppsPreview.verticalCenter
+                                    width: 21
+                                    height: 21
+                                    app: modelData
+                                }
+                            }
+                            SettingLabel {
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: page.selectedQuickApps.length + "/" + page.quickAppLimit
+                                font.family: page.fontFamily
+                                font.pixelSize: 12
+                                color: page.secondary
+                            }
+                            Shape {
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: 14
+                                height: 16
+                                preferredRendererType: Shape.CurveRenderer
+                                ShapePath {
+                                    strokeColor: page.secondary
+                                    fillColor: "transparent"
+                                    strokeWidth: 1.45
+                                    capStyle: ShapePath.RoundCap
+                                    joinStyle: ShapePath.RoundJoin
+                                    PathSvg { path: "M5 4 L9 8 L5 12" }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             SettingsGroup {
-                label: "Startup"
-                visible: page.startupVisible
+                label: "General"
 
                 SettingsSwitch {
-                    text: "Open on startup"
+                    text: "Launch on login"
+                    visible: page.startupVisible
                     checked: page.startupEnabled
                     checkable: false
                     enabled: !page.startupBusy && (page.startupAvailable || page.startupEnabled)
@@ -588,11 +756,18 @@ Item {
                     bottomPadding: 5
                     text: page.startupError || (page.startupBusy ? "Checking…"
                         : page.startupAvailable ? "" : "Requires a systemd-managed Hyprland session.")
-                    visible: text !== ""
+                    visible: page.startupVisible && text !== ""
                     color: page.secondary
                     font.pixelSize: 12
                     elide: Text.ElideNone
                     wrapMode: Text.WordWrap
+                }
+
+                SettingsSwitch {
+                    text: "App notifications"
+                    Accessible.name: "Notifications"
+                    checked: page.notificationsEnabled
+                    onToggled: page.notificationsToggled(checked)
                 }
             }
 
@@ -620,6 +795,10 @@ Item {
                     height: implicitHeight
                     enabled: page.cityReady
                     fontFamily: page.fontFamily
+                    foreground: page.foreground
+                    secondary: page.secondary
+                    accent: page.accent
+                    controlColor: page.controlColor
                     active: page.cityEditing
                     saving: page.citySaving
                     saveFailed: page.citySaveFailed
@@ -650,7 +829,7 @@ Item {
                 }
 
                 NumberSetting {
-                    label: "Battery alert at"
+                    label: "Low battery alert"
                     accessibleLabel: "Battery alert percentage"
                     amount: page.batteryAlertThreshold
                     maximum: 100
@@ -663,50 +842,43 @@ Item {
                 label: "Focus"
 
                 NumberSetting {
-                    label: "Focus minutes"
+                    label: "Focus duration"
                     amount: page.focusMinutes
                     maximum: page.maxSessionMinutes
                     unit: "min"
                     onCommitted: value => page.focusMinutesChangedByUser(value)
                 }
 
-                NumberSetting {
-                    label: "Break minutes"
-                    amount: page.breakMinutes
-                    maximum: page.maxSessionMinutes
-                    unit: "min"
-                    onCommitted: value => page.breakMinutesChangedByUser(value)
-                }
-
                 SettingsSwitch {
-                    text: "End-of-timer chime"
+                    text: "Completion chime"
                     checked: page.focusChimeEnabled
                     onToggled: page.focusChimeToggled(checked)
                 }
             }
 
-            SettingsGroup {
-                label: "Notifications"
-
-                SettingsSwitch {
-                    text: "App alerts"
-                    Accessible.name: "Notifications"
-                    checked: page.notificationsEnabled
-                    onToggled: page.notificationsToggled(checked)
-                }
-            }
-
-            RowLabel {
-                x: 12
-                width: parent.width - 24
-                topPadding: 5
-                bottomPadding: 7
-                text: "See the README for browser setup."
-                color: page.secondary
-                font.pixelSize: 12
-                elide: Text.ElideNone
-                wrapMode: Text.WordWrap
-            }
         }
+    }
+
+    QuickAppsSettings {
+        id: quickAppsEditor
+        anchors.fill: parent
+        opacity: page.quickAppsProgress
+        visible: page.quickAppsOpen || opacity > 0
+        enabled: page.quickAppsOpen
+        transform: Translate { x: 10 * (1 - page.quickAppsProgress) }
+        fontFamily: page.fontFamily
+        selectedApps: page.selectedQuickApps
+        catalog: page.quickAppCatalog
+        limit: page.quickAppLimit
+        foreground: page.foreground
+        secondary: page.secondary
+        accent: page.accent
+        groupColor: page.groupColor
+        controlColor: page.controlColor
+        dividerColor: page.dividerColor
+        saveFailed: page.displaySaveFailed
+        onCloseRequested: page.closeQuickApps()
+        onAddRequested: id => page.quickAppAdded(id)
+        onRemoveRequested: id => page.quickAppRemoved(id)
     }
 }

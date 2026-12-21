@@ -1,11 +1,12 @@
 {
   "manifest_version": 3,
   "name": "Islu Video Volume",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "description": "Sync the current web video\u2019s volume with Islu on this computer.",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzMclfIVKqe81CnsGbuujqHU7Qj790a2ezEs/nt7Ev/UOr7IvTmZcD5PJPcilMFoQNLSm4PpkC85sgE2pI7PfkkHnGVuvAbTUFf1jKzlN1B0vJwDrcObIzIePfZfv/FoOd1+4aLxjmHGK6NdocBuZJ0FZzuXhcMZxEfafB7wWBZyPYTD4R3m2Owe8GDQduEaXPkiLS29Cn29vl0Fx76ru/XTpxUAJUWgchBspWUBS5fHbRJjReHWbDMLQRSQGdv95VKBWifTXEhfnkbJGgG4TtRaFEcdL7lWOqxPkG6vRlMPr3/YCxhJcXbgKZTtu48CHpo6y1RJs6xXIRzZUG5ZrowIDAQAB",
   "permissions": [
-    "nativeMessaging"
+    "nativeMessaging",
+    "downloads"
   ],
   "background": {
     "service_worker": "background.js",

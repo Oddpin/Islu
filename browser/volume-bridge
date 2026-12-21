@@ -161,6 +161,22 @@ def write_browser(message):
     sys.stdout.buffer.flush()
 
 
+def forward_download(path):
+    if not isinstance(path, str) or not path.startswith("/") or not 0 < len(path) <= 4096:
+        return
+    if not Path(path).name:
+        return
+    packet = {"app": "Islu Browser", "category": "download.complete",
+              "summary": "Download complete", "body": path}
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+            connection.settimeout(0.2)
+            connection.connect(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "islu-notifications.sock"))
+            connection.sendall((json.dumps(packet) + "\n").encode())
+    except OSError:
+        pass
+
+
 def serve(directory):
     state_path = directory / "volume.json"
     temporary = directory / "volume.tmp"
@@ -184,6 +200,9 @@ def serve(directory):
                             state = read_browser()
                             if state is None:
                                 return
+                            if state.get("kind") == "download-complete":
+                                forward_download(state.get("path"))
+                                continue
                             items = [item for item in state.get("items", [])
                                      if isinstance(item.get("token"), str)
                                      and type(item.get("volume")) is int and 0 <= item["volume"] <= 100]

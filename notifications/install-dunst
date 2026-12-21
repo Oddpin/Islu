@@ -12,11 +12,14 @@ if args not in ([], ["--uninstall"]):
 marker = "# Managed by Islu's Dunst installer.\n"
 config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 rule = config / "dunst/dunstrc.d/98-islu-notifications.conf"
-if rule.is_symlink() or (rule.exists() and not rule.read_text().startswith(marker)):
-    sys.exit(f"An existing rule is already configured at {rule}.")
+pairing_rule = config / "dunst/dunstrc.d/99-islu-pairing.conf"
+for path in (rule, pairing_rule):
+    if path.is_symlink() or (path.exists() and not path.read_text().startswith(marker)):
+        sys.exit(f"An existing rule is already configured at {path}.")
 
 if args:
     rule.unlink(missing_ok=True)
+    pairing_rule.unlink(missing_ok=True)
 else:
     bridge = str(Path(__file__).resolve().with_name("forward"))
     if any(char in bridge for char in '"\\$\x60\n\r'):
@@ -24,4 +27,8 @@ else:
     rule.parent.mkdir(parents=True, exist_ok=True)
     rule.write_text(marker + f'[global]\nalways_run_script = true\n\n[islu_forward]\n'
                     f'format = ""\nscript = {bridge}\n')
+    # Keep Bluetooth pairing prompts actionable.
+    pairing_rule.write_text(marker + '[islu_bluetooth_authentication]\n'
+                            'appname = blueman\nsummary = Bluetooth*\n'
+                            'format = "<b>%s</b>\\n%b"\nskip_display = false\nhistory_ignore = false\n')
 subprocess.run(["dunstctl", "reload"], check=True)

@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Controls.Basic as Controls
 import QtQuick.Effects
 import QtQuick.Shapes
+import Quickshell.Io
 import "../components" as Ui
 import "../services" as Services
 
@@ -17,17 +18,23 @@ Item {
     property real backgroundOpacity: 1
     property real backdropOffset: 0
     property var rememberedTrack: null
-    property bool preferRememberedTrack: false
+    property bool advertisement: false
     property string emptyTitle: "Now Playing"
     property string playbackHint: ""
     property bool canReplay: false
+    property bool keepPausedControls: false
+    property bool playbackStalled: false
+    property bool retryingPlayback: false
     signal replayRequested()
+    signal recoverPlaybackRequested()
     property bool shortcutHovered: false
+    property real shortcutTextInset: 0
     readonly property point recordCenter: Qt.point(platter.x + platter.width * platter.scale / 2,
         platter.y + platter.height * platter.scale / 2)
     readonly property var browserTrack: appVolume.browserTarget
-    readonly property bool playing: browserTrack?.playing ?? page.player?.isPlaying ?? false
-    readonly property bool hasLiveMetadata: !preferRememberedTrack && !!page.player?.trackTitle?.trim()
+    readonly property bool playing: !playbackStalled && !retryingPlayback
+        && (browserTrack?.playing ?? page.player?.isPlaying ?? false)
+    readonly property bool hasLiveMetadata: !!page.player?.trackTitle?.trim()
     readonly property bool nativeMatchesBrowserTrack: {
         if (!browserTrack)
             return false
@@ -37,16 +44,16 @@ Item {
     }
     readonly property bool useNativeTransport: !browserTrack || nativeMatchesBrowserTrack
     readonly property string wantTitle: browserTrack ? cleanBrowserTitle(browserTrack.title) || "Video"
-        : hasLiveMetadata ? page.player.trackTitle : rememberedTrack?.title || emptyTitle
+        : hasLiveMetadata ? page.player.trackTitle : advertisement ? "Advertisement" : rememberedTrack?.title || emptyTitle
     readonly property string wantArtist: browserTrack
         ? browserTrack.artist || (nativeMatchesBrowserTrack ? player?.trackArtist || "" : "")
-        : hasLiveMetadata ? page.player.trackArtist || "" : rememberedTrack?.artist || ""
+        : hasLiveMetadata ? page.player.trackArtist || "" : advertisement ? "" : rememberedTrack?.artist || ""
     readonly property string trackKey: JSON.stringify([page.player?.dbusName,
         browserTrack?.token ?? page.player?.uniqueId ?? rememberedTrack?.uri, wantTitle])
 
     readonly property string artUrl: {
         const raw = browserTrack ? browserTrack.art || (nativeMatchesBrowserTrack ? String(player?.trackArtUrl || "") : "")
-            : hasLiveMetadata ? String(page.player?.trackArtUrl || "") : rememberedTrack?.art || ""
+            : hasLiveMetadata || advertisement ? String(page.player?.trackArtUrl || "") : rememberedTrack?.art || ""
         return raw.startsWith("/") ? "file://" + raw : raw
     }
     // Bust the cache when a player reuses the cover path.
@@ -68,7 +75,8 @@ Item {
     readonly property color ink: blend("#b9bccb", accent, bloom)
 
     property bool controlsOn: false
-    property real controlsTransition: controlsOn ? 1 : 0
+    readonly property bool showControls: controlsOn || canReplay || keepPausedControls || playbackStalled || retryingPlayback
+    property real controlsTransition: showControls ? 1 : 0
     readonly property real layoutEnd: 0.72
     readonly property real lay: easeStep(controlsTransition / layoutEnd)
     readonly property real reveal: easeStep((controlsTransition - layoutEnd) / (1 - layoutEnd))
@@ -147,14 +155,19 @@ Item {
     }
 
     onPlayingChanged: progress.refresh()
-    onTrackKeyChanged: progress.refresh()
+    onTrackKeyChanged: {
+        progress.sampledPosition = NaN
+        progress.refresh()
+    }
 
     onOnTabChanged: {
         pointerKnown = false
         if (onTab) {
             fadeOut.stop()
             grow.restart()
+            progress.refresh()
         } else {
+            updateTrackDetails()
             idleTimer.stop()
             controlsOn = false
             grow.stop()
@@ -190,11 +203,23 @@ Item {
             grow.restart()
     }
 
+    function updateTrackDetails(): void {
+        if (!onTab) {
+            swap.stop()
+            shownTitle = wantTitle
+            shownArtist = wantArtist
+            info.opacity = 1
+            info.shift = 0
+        } else if (shownTitle !== wantTitle || shownArtist !== wantArtist) {
+            swap.restart()
+        }
+    }
+
     onWantTitleChanged: {
-        swap.restart()
+        Qt.callLater(updateTrackDetails)
         progress.refresh()
     }
-    onWantArtistChanged: swap.restart()
+    onWantArtistChanged: Qt.callLater(updateTrackDetails)
 
     Services.MediaVolume {
         id: fallbackVolume
@@ -263,8 +288,8 @@ Item {
             if (prev !== "")
                 unloadImage(prev)
             prev = src
-            backdrop.colors = []
             if (src === "") {
+                backdrop.replaceColors([])
                 page.neutralPalette()
                 return
             }
@@ -300,9 +325,9 @@ Item {
                     region[3] += alpha
                 }
             }
-            backdrop.colors = regions.map(([r, g, b, weight]) => weight
+            backdrop.replaceColors(regions.map(([r, g, b, weight]) => weight
                 ? Qt.rgba(r / (255 * weight), g / (255 * weight), b / (255 * weight), 1)
-                : Qt.color("#18191f"))
+                : Qt.color("#18191f")))
 
             var BINS = 12
             var wSum = [], rSum = [], gSum = [], bSum = []
@@ -374,45 +399,52 @@ Item {
             color: "#18191f"
         }
 
-        Canvas {
+        Item {
             id: backdrop
 
             anchors.fill: parent
-            property var colors: []
-            readonly property real cornerRadius: page.cornerRadius
-            opacity: colors.length ? 1 : 0
-            visible: opacity > 0
-            Behavior on opacity { NumberAnimation { duration: 720; easing.type: Easing.OutCubic } }
+            property var previousColors: []
+            property var targetColors: []
+            property real paletteProgress: 1
 
-            onColorsChanged: if (colors.length) requestPaint()
-            onWidthChanged: requestPaint()
-            onHeightChanged: requestPaint()
-            onCornerRadiusChanged: requestPaint()
-
-            onPaint: {
-                if (!colors.length)
+            function replaceColors(colors: var): void {
+                if (colors.length === targetColors.length
+                        && colors.every((color, index) => String(color) === String(targetColors[index])))
                     return
-                const ctx = getContext("2d")
-                const radius = Math.min(cornerRadius, width / 2, height / 2)
-                ctx.clearRect(0, 0, width, height)
-                ctx.save()
-                ctx.beginPath()
-                ctx.roundedRect(0, 0, width, height, radius, radius)
-                ctx.clip()
-
-                const reach = width * 0.50
-                for (let i = 0; i < colors.length; i++) {
-                    const x = width * ((i % 3) + 0.5) / 3
-                    const y = height * (i < 3 ? 0.04 : 0.84)
-                    const tone = page.blend("#18191f", colors[i], 0.70)
-                    const light = ctx.createRadialGradient(x, y, 0, x, y, reach)
-                    light.addColorStop(0, tone)
-                    light.addColorStop(0.45, Qt.alpha(tone, 0.64))
-                    light.addColorStop(1, Qt.alpha(tone, 0))
-                    ctx.fillStyle = light
-                    ctx.fillRect(0, 0, width, height)
+                const current = paletteProgress >= 1 ? targetColors : Array.from({length: 6}, (_, index) =>
+                    page.blend(previousColors[index] ?? "#18191f", targetColors[index] ?? "#18191f", paletteProgress))
+                paletteFade.stop()
+                previousColors = current
+                targetColors = colors
+                if (!page.onTab) {
+                    paletteProgress = 1
+                    return
                 }
-                ctx.restore()
+                paletteProgress = 0
+                paletteFade.start()
+            }
+
+            NumberAnimation {
+                id: paletteFade
+                target: backdrop
+                property: "paletteProgress"
+                to: 1
+                duration: 460
+                easing.type: Easing.InOutSine
+            }
+
+            Ui.MediaPalette {
+                anchors.fill: parent
+                cornerRadius: page.cornerRadius
+                colors: backdrop.previousColors
+                opacity: 1 - backdrop.paletteProgress
+            }
+
+            Ui.MediaPalette {
+                anchors.fill: parent
+                cornerRadius: page.cornerRadius
+                colors: backdrop.targetColors
+                opacity: backdrop.paletteProgress
             }
         }
 
@@ -634,7 +666,7 @@ Item {
                 width: 24
                 height: 24
                 scale: 1.35
-                opacity: artwork.status === Image.Ready ? 0 : 0.8
+                opacity: artwork.hasArtwork ? 0 : 0.8
                 visible: opacity > 0.01
                 layer.enabled: true
                 layer.samples: 4
@@ -675,15 +707,17 @@ Item {
             Image {
                 id: artwork
 
+                property bool hasArtwork: false
                 anchors.fill: parent
                 source: page.artSource
                 asynchronous: true
+                retainWhileLoading: !page.advertisement
                 sourceSize: Qt.size(160, 160)
                 fillMode: Image.PreserveAspectCrop
                 clip: true
                 smooth: true
-                opacity: status === Image.Ready ? 1 : 0
-                layer.enabled: status === Image.Ready
+                opacity: hasArtwork ? 1 : 0
+                layer.enabled: hasArtwork || opacity > 0
                 layer.smooth: true
                 layer.effect: MultiEffect {
                     maskEnabled: true
@@ -695,8 +729,13 @@ Item {
                 Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
 
                 onStatusChanged: {
-                    if (status === Image.Error)
+                    if (status === Image.Ready) {
+                        hasArtwork = true
+                    } else if (status === Image.Null || status === Image.Error || (status === Image.Loading && page.advertisement)) {
+                        hasArtwork = false
+                        backdrop.replaceColors([])
                         page.neutralPalette()
+                    }
                 }
             }
         }
@@ -808,7 +847,8 @@ Item {
         readonly property real artistGap: 2
         readonly property real progressGap: 6
         readonly property real leftB: platter.xB + platter.size + 32
-        readonly property real maxW: page.mix2(page.width - 48, page.width - leftB - 24)
+        readonly property real maxW: page.mix2(page.width - 48,
+            Math.max(0, page.width - leftB - Math.max(24, page.shortcutTextInset)))
 
         readonly property real hTitle: titleText.implicitHeight
         readonly property real hArtist: artistText.text.length > 0 ? artistText.implicitHeight + artistGap : 0
@@ -861,15 +901,41 @@ Item {
             id: progress
 
             readonly property real length: page.player?.length ?? 0
-            readonly property real position: page.player?.position ?? 0
+            property real sampledPosition: NaN
+            readonly property real position: Number.isFinite(sampledPosition)
+                ? sampledPosition : page.player?.position ?? 0
             readonly property bool available: page.useNativeTransport && (page.player?.lengthSupported ?? false)
                 && (page.player?.positionSupported ?? false)
                 && Number.isFinite(length) && length > 1 && Number.isFinite(position)
             readonly property real fraction: available ? page.clamp(position / length, 0, 1) : 0
 
             function refresh(): void {
-                if (visible && page.onTab)
-                    page.player?.positionChanged()
+                if (!visible || !page.onTab)
+                    return
+                page.player?.positionChanged()
+                if (positionQuery.running || !page.player?.dbusName)
+                    return
+
+                positionQuery.requestedTrack = page.trackKey
+                positionQuery.command = ["busctl", "--user", "--timeout=1s", "get-property",
+                    page.player.dbusName, "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2.Player", "Position"]
+                positionQuery.running = true
+            }
+
+            // Read the actual position when a player misses a seek signal.
+            Process {
+                id: positionQuery
+                property string requestedTrack: ""
+                stdout: StdioCollector { id: positionResult }
+                onExited: code => {
+                    if (requestedTrack !== page.trackKey) {
+                        Qt.callLater(progress.refresh)
+                        return
+                    }
+                    const match = positionResult.text.trim().match(/^x\s+(-?\d+)$/)
+                    if (code === 0 && match)
+                        progress.sampledPosition = Math.max(0, Number(match[1]) / 1000000)
+                }
             }
 
             width: Math.min(page.mix2(164, 74), info.maxW)
@@ -884,7 +950,7 @@ Item {
             Timer {
                 interval: Math.round(page.clamp(progress.length * 1000 / 180, 600, 1500))
                 repeat: true
-                running: progress.visible && page.onTab && page.playing
+                running: progress.visible && page.onTab
                 onTriggered: progress.refresh()
             }
 
@@ -913,7 +979,7 @@ Item {
         anchors.fill: parent
         opacity: page.reveal
         visible: page.reveal > 0.004
-        enabled: page.controlsOn && page.reveal >= 0.6
+        enabled: page.showControls && page.reveal >= 0.6
 
         Rectangle {
             id: dock
@@ -959,11 +1025,14 @@ Item {
                 colIdle: page.blend("#ededf2", page.accent, 0.40 * page.bloom)
                 colHover: page.blend("#ffffff", page.accent, 0.26 * page.bloom)
                 colDown: page.blend("#c5c7d2", page.accent, 0.42 * page.bloom)
-                usable: page.canReplay || !!page.browserTrack?.canToggle
-                    || (page.useNativeTransport && (page.player?.canTogglePlaying ?? false))
+                usable: !page.retryingPlayback && (page.playbackStalled ? !!page.player?.canPlay
+                    : page.canReplay || !!page.browserTrack?.canToggle
+                    || (page.useNativeTransport && (page.player?.canTogglePlaying ?? false)))
                 enabled: usable
                 onClicked: {
-                    if (page.canReplay)
+                    if (page.playbackStalled)
+                        page.recoverPlaybackRequested()
+                    else if (page.canReplay)
                         page.replayRequested()
                     else if (page.browserTrack?.canToggle)
                         page.appVolume.toggleBrowserPlayback()

@@ -12,9 +12,26 @@ Item {
     required property string fontFamily
     property bool persistent: true
     property alias draftText: input.text
-    readonly property point addCenter: addButton.mapToItem(page, addButton.width / 2, addButton.height / 2)
+    readonly property point addCenter: Qt.point(content.x + entry.x + addButton.x + addButton.width / 2,
+        content.y + entry.y + addButton.y + addButton.height / 2)
     property bool editing: false
+    property int editingTaskKey: -1
+    property int nextTaskKey: 0
+    property string newTaskDraft: ""
+    readonly property bool editingTask: editingTaskKey >= 0
+    readonly property int completedCount: {
+        let count = 0
+        for (let i = 0; i < tasks.count; i++)
+            if (tasks.get(i).done) count++
+        return count
+    }
     readonly property real scrollLimit: Math.max(0, taskList.contentHeight - taskList.height)
+    readonly property color foreground: "#f2eee8"
+    readonly property color muted: "#b4aba3"
+    readonly property color accent: "#aed4b7"
+    function containsScrollPoint(position: point): bool {
+        return scrollLimit > 0 && taskList.contains(taskList.mapFromItem(page, position))
+    }
 
     function scrollBy(delta: real): bool {
         if (scrollLimit <= 0)
@@ -30,8 +47,27 @@ Item {
     }
 
     function finishEditing(): void {
+        cancelTaskEdit()
         editing = false
         input.focus = false
+    }
+
+    function editTask(key: int, title: string): void {
+        if (!editingTask)
+            newTaskDraft = input.text
+        editingTaskKey = key
+        input.text = title
+        editing = true
+        input.forceActiveFocus()
+        input.selectAll()
+    }
+
+    function cancelTaskEdit(): void {
+        if (!editingTask)
+            return
+        editingTaskKey = -1
+        input.text = newTaskDraft
+        newTaskDraft = ""
     }
 
     function addTask(): void {
@@ -39,9 +75,19 @@ Item {
         if (!title)
             return
 
-        tasks.insert(0, { title, done: false })
-        taskList.positionViewAtBeginning()
-        input.clear()
+        if (editingTask) {
+            for (let i = 0; i < tasks.count; i++) {
+                if (tasks.get(i).taskKey === editingTaskKey) {
+                    tasks.setProperty(i, "title", title)
+                    break
+                }
+            }
+            cancelTaskEdit()
+        } else {
+            tasks.insert(0, { title, done: false, taskKey: nextTaskKey++ })
+            taskList.positionViewAtBeginning()
+            input.clear()
+        }
         save()
     }
 
@@ -63,10 +109,10 @@ Item {
         try {
             const entries = JSON.parse(storage.value("entries", "[]"))
             if (Array.isArray(entries)) {
-                for (const task of entries) {
-                    if (typeof task?.title === "string" && task.title.trim())
-                        tasks.append({ title: task.title, done: task.done === true })
-                }
+                const valid = entries.filter(task => typeof task?.title === "string" && task.title.trim())
+                const sorted = valid.filter(task => task.done !== true).concat(valid.filter(task => task.done === true))
+                for (const task of sorted)
+                    tasks.append({ title: task.title, done: task.done === true, taskKey: nextTaskKey++ })
             }
         } catch (error) {
             console.warn("Islu could not read its tasks:", error)
@@ -86,38 +132,71 @@ Item {
     ListModel { id: tasks }
 
     Item {
+        id: content
+
         anchors.fill: parent
-        anchors.leftMargin: 21
-        anchors.rightMargin: 21
-        anchors.topMargin: 14
-        anchors.bottomMargin: 13
+        anchors.leftMargin: 25
+        anchors.rightMargin: 25
+        anchors.topMargin: 15
+        anchors.bottomMargin: 12
 
         Text {
             id: heading
 
-            x: 4
-            text: "To-Do"
-            color: "#f0edf6"
+            text: "To-do"
+            color: page.foreground
             font.family: page.fontFamily
-            font.pixelSize: 14
-            font.weight: Font.DemiBold
+            font.pixelSize: 16
+            font.weight: Font.Medium
+        }
+
+        Text {
+            anchors.right: parent.right
+            anchors.baseline: heading.baseline
+            visible: tasks.count > 0
+            text: page.completedCount + "/" + tasks.count + " done"
+            color: page.completedCount === tasks.count ? page.accent : page.muted
+            font.family: page.fontFamily
+            font.pixelSize: 11
         }
 
         ListView {
             id: taskList
 
-            anchors.top: heading.bottom
-            anchors.topMargin: 7
+            anchors.top: entry.bottom
+            anchors.topMargin: 6
             width: parent.width
-            height: Math.max(0, entry.y - y - 7)
+            height: Math.max(0, parent.height - y)
             clip: true
             interactive: false
+            spacing: 1
             model: tasks
 
+            move: Transition {
+                NumberAnimation { properties: "x,y"; duration: 200; easing.type: Easing.OutCubic }
+            }
+            moveDisplaced: Transition {
+                NumberAnimation { properties: "x,y"; duration: 200; easing.type: Easing.OutCubic }
+            }
+
             Controls.ScrollBar.vertical: Controls.ScrollBar {
+                id: listScrollBar
+
                 policy: page.scrollLimit > 0 ? Controls.ScrollBar.AlwaysOn : Controls.ScrollBar.AlwaysOff
-                interactive: false
-                width: 3
+                interactive: true
+                width: 9
+                leftPadding: 3
+                rightPadding: 3
+                topPadding: 2
+                bottomPadding: 2
+                minimumSize: 0.16
+                background: Item {}
+                contentItem: Rectangle {
+                    radius: 2
+                    color: listScrollBar.pressed ? page.accent
+                        : listScrollBar.hovered ? "#a49c93" : "#69625a"
+                    Behavior on color { ColorAnimation { duration: 120 } }
+                }
             }
 
             delegate: Controls.CheckDelegate {
@@ -126,28 +205,35 @@ Item {
                 required property int index
                 required property string title
                 required property bool done
+                required property int taskKey
 
-                width: taskList.width - 6
-                height: 27
-                leftPadding: 27
-                rightPadding: removeButton.width + 8
+                width: taskList.width - (page.scrollLimit > 0 ? 9 : 0)
+                height: 28
+                leftPadding: 28
+                rightPadding: removeButton.width + editButton.width + 10
                 hoverEnabled: true
                 checked: done
                 text: title
                 onToggled: {
-                    tasks.setProperty(index, "done", checked)
+                    const oldIndex = index
+                    tasks.setProperty(oldIndex, "done", checked)
+                    const destination = checked ? tasks.count - 1 : 0
+                    if (destination !== oldIndex)
+                        tasks.move(oldIndex, destination, 1)
                     page.save()
                 }
 
                 background: Rectangle {
                     radius: 8
-                    color: rowHover.hovered || row.visualFocus ? "#22202a" : "transparent"
+                    color: rowHover.hovered || row.visualFocus ? "#272420" : "transparent"
+                    Behavior on color { ColorAnimation { duration: 130 } }
                 }
 
                 HoverHandler {
                     id: rowHover
 
                     blocking: false
+                    cursorShape: Qt.PointingHandCursor
                 }
 
                 indicator: Rectangle {
@@ -156,16 +242,25 @@ Item {
                     width: 14
                     height: width
                     radius: width / 2
-                    color: row.done ? "#302b3b" : "transparent"
+                    antialiasing: true
+                    color: row.done ? "#405747" : "transparent"
                     border.width: row.done ? 0 : 1
-                    border.color: "#746c85"
+                    border.color: row.hovered ? page.accent : "#837c73"
 
-                    Text {
+                    Shape {
                         anchors.centerIn: parent
                         visible: row.done
-                        text: "✓"
-                        color: "#a59ab8"
-                        font.pixelSize: 10
+                        width: 12
+                        height: 12
+                        preferredRendererType: Shape.CurveRenderer
+                        ShapePath {
+                            fillColor: "transparent"
+                            strokeColor: page.accent
+                            strokeWidth: 1.5
+                            capStyle: ShapePath.RoundCap
+                            joinStyle: ShapePath.RoundJoin
+                            PathSvg { path: "M3 6 L5.2 8.2 L9 4" }
+                        }
                     }
                 }
 
@@ -174,11 +269,50 @@ Item {
                     textFormat: Text.PlainText
                     elide: Text.ElideRight
                     verticalAlignment: Text.AlignVCenter
-                    color: row.done ? "#928b9f" : "#eeeaf3"
+                    color: row.done ? "#969087" : page.foreground
                     font.family: page.fontFamily
                     font.pixelSize: 13
+                    font.weight: Font.Normal
                     font.strikeout: row.done
                     Behavior on color { ColorAnimation { duration: 150 } }
+                }
+
+                Controls.Button {
+                    id: editButton
+
+                    anchors.right: removeButton.left
+                    anchors.rightMargin: 2
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: 25
+                    height: 25
+                    padding: 0
+                    opacity: removeButton.opacity
+                    visible: opacity > 0
+                    enabled: rowHover.hovered
+                    hoverEnabled: true
+                    focusPolicy: Qt.NoFocus
+                    Accessible.name: "Edit " + row.title
+                    onClicked: page.editTask(row.taskKey, row.title)
+
+                    background: Rectangle {
+                        radius: 7
+                        color: editButton.hovered ? "#343832" : "transparent"
+                    }
+
+                    Shape {
+                        anchors.centerIn: parent
+                        width: 16
+                        height: 16
+                        preferredRendererType: Shape.CurveRenderer
+                        ShapePath {
+                            strokeColor: editButton.hovered ? page.accent : page.muted
+                            strokeWidth: 1.3
+                            fillColor: "transparent"
+                            capStyle: ShapePath.RoundCap
+                            joinStyle: ShapePath.RoundJoin
+                            PathSvg { path: "M3 10.5 L10.5 3 L13 5.5 L5.5 13 L3 13 Z M9.5 4 L12 6.5" }
+                        }
+                    }
                 }
 
                 Controls.Button {
@@ -197,6 +331,8 @@ Item {
                     focusPolicy: Qt.NoFocus
                     Accessible.name: "Delete " + row.title
                     onClicked: {
+                        if (page.editingTaskKey === row.taskKey)
+                            page.cancelTaskEdit()
                         tasks.remove(row.index)
                         taskList.forceLayout()
                         taskList.returnToBounds()
@@ -209,7 +345,7 @@ Item {
 
                     background: Rectangle {
                         radius: 8
-                        color: removeButton.hovered ? "#352731" : "transparent"
+                        color: removeButton.hovered ? "#372b28" : "transparent"
                         Behavior on color { ColorAnimation { duration: 130 } }
                     }
 
@@ -217,6 +353,7 @@ Item {
                         anchors.centerIn: parent
                         width: 16
                         height: 16
+                        preferredRendererType: Shape.CurveRenderer
                         scale: removeButton.down ? 0.88 : rowHover.hovered ? 1 : 0.87
 
                         Behavior on scale {
@@ -225,7 +362,7 @@ Item {
 
                         ShapePath {
                             strokeWidth: 1.25
-                            strokeColor: removeButton.hovered ? "#edb6c4" : "#b0a6ba"
+                            strokeColor: removeButton.hovered ? "#e3aca5" : page.muted
                             fillColor: "transparent"
                             capStyle: ShapePath.RoundCap
                             joinStyle: ShapePath.RoundJoin
@@ -242,40 +379,62 @@ Item {
                 }
             }
 
-            Text {
+            Column {
                 anchors.centerIn: parent
                 visible: tasks.count === 0
-                text: "No tasks yet"
-                color: "#928b9f"
-                font.family: page.fontFamily
-                font.pixelSize: 12
+                spacing: 6
+
+                Shape {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    width: 24
+                    height: 24
+                    preferredRendererType: Shape.CurveRenderer
+                    ShapePath {
+                        fillColor: "transparent"
+                        strokeColor: "#8ca594"
+                        strokeWidth: 1.6
+                        capStyle: ShapePath.RoundCap
+                        joinStyle: ShapePath.RoundJoin
+                        PathSvg { path: "M5 6 H7 M11 6 H19 M5 12 L7 14 L10 10 M13 12 H19 M5 18 H7 M11 18 H19" }
+                    }
+                }
+
+                Text {
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    text: "No tasks yet"
+                    color: page.muted
+                    font.family: page.fontFamily
+                    font.pixelSize: 12
+                }
             }
         }
 
         Rectangle {
             id: entry
 
-            anchors.bottom: parent.bottom
+            anchors.top: heading.bottom
+            anchors.topMargin: 7
             width: parent.width
-            height: 30
-            radius: 9
-            color: "#211e2a"
-            border.width: page.editing ? 1 : 0
-            border.color: "#716582"
+            height: 32
+            radius: 10
+            color: "#25221f"
+            border.width: 1
+            border.color: page.editing ? "#64806b" : "#39342f"
+            Behavior on border.color { ColorAnimation { duration: 140 } }
 
             Controls.TextField {
                 id: input
 
                 anchors.fill: parent
-                anchors.rightMargin: 34
+                anchors.rightMargin: page.editingTask ? 63 : 34
                 leftPadding: 10
                 rightPadding: 4
-                placeholderText: "Add a task"
+                placeholderText: page.editingTask ? "Edit task" : "Add a task"
                 Accessible.name: placeholderText
-                placeholderTextColor: "#aaa2b5"
-                color: "#f0edf6"
+                placeholderTextColor: page.muted
+                color: page.foreground
                 font.family: page.fontFamily
-                font.pixelSize: 12
+                font.pixelSize: 13
                 background: Item {}
                 selectByMouse: true
                 onPressed: {
@@ -287,28 +446,52 @@ Item {
             }
 
             Controls.Button {
+                id: cancelEdit
+
+                anchors.right: addButton.left
+                anchors.verticalCenter: parent.verticalCenter
+                width: 27
+                height: 26
+                padding: 0
+                visible: page.editingTask
+                hoverEnabled: true
+                focusPolicy: Qt.NoFocus
+                Accessible.name: "Cancel edit"
+                onClicked: page.cancelTaskEdit()
+                background: Item {}
+                contentItem: Text {
+                    text: "×"
+                    color: cancelEdit.hovered ? page.foreground : page.muted
+                    font.pixelSize: 17
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+
+            Controls.Button {
                 id: addButton
 
                 anchors.right: parent.right
                 anchors.rightMargin: 2
                 anchors.verticalCenter: parent.verticalCenter
-                width: 29
+                width: 28
                 height: 26
                 padding: 0
                 hoverEnabled: true
                 focusPolicy: Qt.NoFocus
                 enabled: input.text.trim().length > 0
-                Accessible.name: "Add task"
+                Accessible.name: page.editingTask ? "Save task" : "Add task"
                 onClicked: page.addTask()
 
                 background: Rectangle {
                     radius: 7
-                    color: addButton.hovered ? "#41374e" : "transparent"
+                    color: addButton.enabled ? (addButton.hovered ? "#405649" : "#324236") : "transparent"
+                    Behavior on color { ColorAnimation { duration: 130 } }
                 }
 
                 contentItem: Text {
-                    text: "+"
-                    color: addButton.enabled ? "#ded3f0" : "#777081"
+                    text: page.editingTask ? "✓" : "+"
+                    color: addButton.enabled ? page.accent : "#918b82"
                     font.pixelSize: 18
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
@@ -316,4 +499,5 @@ Item {
             }
         }
     }
+
 }

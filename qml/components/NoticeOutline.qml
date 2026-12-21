@@ -15,6 +15,10 @@ Canvas {
     onCornerRadiusChanged: requestPaint()
     onAccentChanged: requestPaint()
     onSingleSweepChanged: requestPaint()
+    onVisibleChanged: if (visible) requestPaint()
+    onAvailableChanged: if (available) requestPaint()
+    onWidthChanged: requestPaint()
+    onHeightChanged: requestPaint()
 
     function sweep(start: real, end: real): real {
         const t = Math.max(0, Math.min(1, (elapsed - start) / (end - start)))

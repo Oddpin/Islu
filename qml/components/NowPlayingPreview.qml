@@ -13,19 +13,29 @@ Item {
     required property real cornerRadius
     required property real backgroundOpacity
     required property real reveal
+    required property bool introReady
 
     readonly property real targetWidth: Math.max(218, Math.min(288, Math.ceil(titleMetrics.advanceWidth + 76)))
     property real elapsed: 0
+    property bool introPending: false
 
     TextMetrics { id: titleMetrics; text: preview.title; font: titleText.font }
 
-    onTrackKeyChanged: {
-        if (!trackKey)
+    function startPendingIntro(): void {
+        if (!introPending || !introReady)
             return
-        intro.stop()
-        elapsed = 0
+
+        introPending = false
         intro.start()
     }
+
+    onTrackKeyChanged: {
+        intro.stop()
+        elapsed = 0
+        introPending = trackKey !== ""
+        startPendingIntro()
+    }
+    onIntroReadyChanged: startPendingIntro()
 
     NumberAnimation {
         id: intro

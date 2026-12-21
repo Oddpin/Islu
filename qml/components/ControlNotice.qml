@@ -6,65 +6,47 @@ Item {
     required property string kind
     required property real level
     required property bool muted
-    required property int revision
     required property string fontFamily
 
     readonly property bool brightness: kind === "brightness"
     readonly property bool silenced: !brightness && muted
     readonly property int value: silenced ? 0 : Math.round(level)
+    readonly property real targetWidth: 192
 
-    property real illustratedLevel: value / 100
-    property real keyTravel: 0
+    readonly property real normalizedLevel: Math.max(0, Math.min(1, value / 100))
+    property real illustratedLevel: normalizedLevel
 
     Accessible.name: brightness ? "Brightness " + value + " percent"
         : silenced ? "Volume muted" : "Volume " + value + " percent"
 
-    onRevisionChanged: keyMotion.restart()
-
     Behavior on illustratedLevel {
-        NumberAnimation { duration: 180; easing.type: Easing.OutCubic }
-    }
-
-    SequentialAnimation {
-        id: keyMotion
-        NumberAnimation {
-            target: notice
-            property: "keyTravel"
-            to: 1
-            duration: 55
-            easing.type: Easing.OutQuad
-        }
-        NumberAnimation {
-            target: notice
-            property: "keyTravel"
-            to: 0
-            duration: 175
-            easing.type: Easing.OutCubic
+        SmoothedAnimation {
+            velocity: 0.38
+            duration: 160
+            maximumEasingTime: 75
+            reversingMode: SmoothedAnimation.Immediate
         }
     }
 
-    onIllustratedLevelChanged: glyph.requestPaint()
+    onIllustratedLevelChanged: if (!brightness) glyph.requestPaint()
     onBrightnessChanged: glyph.requestPaint()
     onSilencedChanged: glyph.requestPaint()
     onVisibleChanged: if (visible) glyph.requestPaint()
 
     Row {
         anchors.centerIn: parent
-        spacing: 12
+        spacing: 9
 
-        Rectangle {
-            width: 30
+        Item {
+            width: 24
             height: width
-            radius: 9
-            color: notice.brightness ? "#302a24" : "#282630"
 
             Canvas {
                 id: glyph
                 anchors.centerIn: parent
-                width: 24
+                width: 22
                 height: width
                 antialiasing: true
-                scale: 1 - 0.09 * notice.keyTravel
 
                 function line(ctx, x1, y1, x2, y2): void {
                     ctx.beginPath()
@@ -73,34 +55,32 @@ Item {
                     ctx.stroke()
                 }
 
-                function drawSun(ctx, level): void {
-                    ctx.strokeStyle = "#e3c6a0"
-                    ctx.lineWidth = 1.35
+                function drawSun(ctx): void {
+                    ctx.strokeStyle = "#d2c2ac"
+                    ctx.lineWidth = 1.45
                     ctx.beginPath()
-                    ctx.arc(0, 0, 3.25 + 0.9 * level, 0, 2 * Math.PI)
+                    ctx.arc(0, 0, 3.4, 0, 2 * Math.PI)
                     ctx.stroke()
 
-                    ctx.rotate((level - 0.5) * Math.PI / 4)
                     for (let ray = 0; ray < 8; ray++) {
-                        line(ctx, 6.15, 0, 7.5 + 1.6 * level, 0)
+                        line(ctx, 6.0, 0, 8.0, 0)
                         ctx.rotate(Math.PI / 4)
                     }
                 }
 
                 function drawSpeaker(ctx, level): void {
-                    ctx.fillStyle = "#d5d0df"
+                    ctx.strokeStyle = "#d0d2d5"
+                    ctx.lineWidth = 1.45
+                    ctx.lineJoin = "round"
                     ctx.beginPath()
-                    ctx.moveTo(-8, -3)
-                    ctx.lineTo(-4.5, -3)
-                    ctx.lineTo(0, -7)
-                    ctx.lineTo(0, 7)
-                    ctx.lineTo(-4.5, 3)
-                    ctx.lineTo(-8, 3)
+                    ctx.moveTo(-7.5, -2.75)
+                    ctx.lineTo(-4.25, -2.75)
+                    ctx.lineTo(-0.5, -6.25)
+                    ctx.lineTo(-0.5, 6.25)
+                    ctx.lineTo(-4.25, 2.75)
+                    ctx.lineTo(-7.5, 2.75)
                     ctx.closePath()
-                    ctx.fill()
-
-                    ctx.strokeStyle = "#d5d0df"
-                    ctx.lineWidth = 1.4
+                    ctx.stroke()
                     if (notice.silenced) {
                         line(ctx, 4, -2, 8, 2)
                         line(ctx, 8, -2, 4, 2)
@@ -125,9 +105,31 @@ Item {
                     ctx.translate(width / 2, height / 2)
                     ctx.lineCap = "round"
                     if (notice.brightness)
-                        drawSun(ctx, notice.illustratedLevel)
+                        drawSun(ctx)
                     else
                         drawSpeaker(ctx, notice.illustratedLevel)
+                }
+            }
+        }
+
+        Item {
+            width: 88
+            height: 24
+            anchors.verticalCenter: parent.verticalCenter
+
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width
+                height: 4
+                radius: height / 2
+                color: "#35363b"
+
+                Rectangle {
+                    width: parent.width * notice.illustratedLevel
+                    height: parent.height
+                    radius: height / 2
+                    visible: width > 0
+                    color: notice.brightness ? "#c4b6a4" : "#b6bfc5"
                 }
             }
         }
@@ -138,14 +140,14 @@ Item {
 
             Text {
                 id: digits
-                width: 34
+                width: 28
                 horizontalAlignment: Text.AlignRight
                 text: notice.value
                 font.family: notice.fontFamily
-                font.pixelSize: 18
+                font.pixelSize: 15
                 font.weight: Font.Medium
                 font.features: ({ "tnum": 1 })
-                color: "#dad6e1"
+                color: "#dedfe1"
             }
 
             Text {
